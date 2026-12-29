@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "URL pública opcional del servidor backend (ej. https://tu-app.run.app) para importar videos desde enlaces sociales"
+        required: false
+        default: ""
+  push:
+    branches: [main, master]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Configurar Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Instalar dependencias y compilar app web
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Instalar Capacitor Android y sincronizar proyecto
+        run: |
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Aplicar iconos de CorteRápido
+        run: |
+          if [ -f public/pwa-192x192.png ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              if [ -d "$dir" ]; then
+                cp public/pwa-192x192.png "$dir/ic_launcher.png"
+                cp public/pwa-192x192.png "$dir/ic_launcher_round.png"
+                cp public/pwa-192x192.png "$dir/ic_launcher_foreground.png"
+              fi
+            done
+          fi
+
+      - name: Compilar APK de Android (Debug instalable)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Preparar archivo APK final
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk CorteRapido.apk
+          ls -lh CorteRapido.apk
+
+      - name: Publicar CorteRapido.apk para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: CorteRapido-APK
+          path: CorteRapido.apk
+          retention-days: 30

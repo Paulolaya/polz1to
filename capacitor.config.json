@@ -1,0 +1,14 @@
+{
+  "appId": "com.corterapido.editor",
+  "appName": "CorteRapido",
+  "webDir": "dist",
+  "backgroundColor": "#0B0C0F",
+  "android": {
+    "backgroundColor": "#0B0C0F",
+    "allowMixedContent": false,
+    "captureInput": true
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

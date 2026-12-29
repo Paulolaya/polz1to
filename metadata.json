@@ -1,0 +1,6 @@
+{
+  "name": "CorteRápido",
+  "description": "Editor de video rápido con autoencuadre, logo PNG transparente predeterminado, mezcla y extracción de audio e importación desde enlaces sociales.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
