@@ -21,39 +21,47 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Configurar Java 21 (Temurin)
+      - name: Configurar Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "17"
 
       - name: Instalar dependencias y compilar app web
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
         run: |
-          npm ci --no-audit --no-fund
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund --legacy-peer-deps
+          else
+            npm install --no-audit --no-fund --legacy-peer-deps
+          fi
           npm run build
 
       - name: Instalar Capacitor Android y sincronizar proyecto
         run: |
-          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           rm -rf android
           npx cap add android
           npx cap sync android
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          fi
 
       - name: Aplicar iconos de CorteRápido
         run: |
-          if [ -f public/pwa-192x192.png ]; then
-            for dir in android/app/src/main/res/mipmap-*; do
-              if [ -d "$dir" ]; then
+          for dir in android/app/src/main/res/mipmap-*; do
+            if [ -d "$dir" ]; then
+              if [ -f public/pwa-192x192.png ]; then
                 cp public/pwa-192x192.png "$dir/ic_launcher.png"
                 cp public/pwa-192x192.png "$dir/ic_launcher_round.png"
-                cp public/pwa-192x192.png "$dir/ic_launcher_foreground.png"
               fi
-            done
-          fi
+              if [ -f public/pwa-maskable-512x512.png ]; then
+                cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png"
+              fi
+            fi
+          done
 
       - name: Compilar APK de Android (Debug instalable)
         working-directory: android
