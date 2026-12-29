@@ -1,3 +1,5 @@
+import { saveBlobOnNativeAndroid } from './nativeAndroid';
+
 export function formatTime(seconds: number): string {
   const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
   const mins = Math.floor(safe / 60);
@@ -223,12 +225,15 @@ export async function generateVideoThumbnails(
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  void saveBlobOnNativeAndroid(blob, filename).then((handled) => {
+    if (handled) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  });
 }

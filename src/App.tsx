@@ -31,6 +31,7 @@ import {
 } from './utils/audioUtils';
 import { captureFrameDataUrl, exportComposedVideo, exportFrameAsPng } from './utils/exportVideo';
 import { generateSampleVideoFile } from './utils/sampleVideo';
+import { configureAndroidSystemBars, listenForSharedLink } from './utils/nativeAndroid';
 import { TopBar } from './components/TopBar';
 import { CanvasPreview } from './components/CanvasPreview';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -49,6 +50,7 @@ export default function App() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [selectedLayer, setSelectedLayer] = useState<SelectedLayer>('logo');
   const [isSocialModalOpen, setIsSocialModalOpen] = useState(false);
+  const [sharedSocialUrl, setSharedSocialUrl] = useState('');
 
   const [videoSource, setVideoSource] = useState<VideoSource | null>(null);
   const [isLoadingSample, setIsLoadingSample] = useState(false);
@@ -118,6 +120,15 @@ export default function App() {
     img.onerror = () => setLogoImage(null);
     img.src = logo.dataUrl;
   }, [logo.dataUrl]);
+
+  useEffect(() => {
+    void configureAndroidSystemBars();
+    return listenForSharedLink((sharedUrl) => {
+      setSharedSocialUrl(sharedUrl);
+      setIsSocialModalOpen(true);
+      showToast('info', 'Enlace recibido desde Android. Pulsa «Extraer y editar».');
+    });
+  }, [showToast]);
 
   const prevVideoUrlRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1118,7 +1129,11 @@ export default function App() {
 
       <SocialImportModal
         isOpen={isSocialModalOpen}
-        onClose={() => setIsSocialModalOpen(false)}
+        initialUrl={sharedSocialUrl}
+        onClose={() => {
+          setIsSocialModalOpen(false);
+          setSharedSocialUrl('');
+        }}
         onExtracted={handleSocialExtracted}
         onFallbackUpload={() => fileInputRef.current?.click()}
       />

@@ -6,9 +6,22 @@
   "android": {
     "backgroundColor": "#0B0C0F",
     "allowMixedContent": false,
-    "captureInput": true
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
   },
   "server": {
     "androidScheme": "https"
+  },
+  "plugins": {
+    "StatusBar": {
+      "backgroundColor": "#0B0C0F",
+      "style": "DARK"
+    },
+    "SplashScreen": {
+      "backgroundColor": "#0B0C0F",
+      "launchShowDuration": 350,
+      "launchAutoHide": true,
+      "showSpinner": false
+    }
   }
 }

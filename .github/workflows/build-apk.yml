@@ -4,11 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: "URL pública opcional del servidor backend (ej. https://tu-app.run.app) para importar videos desde enlaces sociales"
+        description: "URL pública opcional del backend HTTPS (ej. https://tu-app.run.app) para importar videos desde enlaces sociales"
         required: false
         default: ""
   push:
     branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
@@ -28,6 +31,14 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Configurar Android SDK 34 y aceptar licencias
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar Android Platform 34 y Build-Tools 34.0.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
       - name: Instalar dependencias y compilar app web
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
@@ -39,40 +50,34 @@ jobs:
           fi
           npm run build
 
-      - name: Instalar Capacitor Android y sincronizar proyecto
+      - name: Instalar Capacitor Android y complementos nativos
         run: |
-          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps \
+            @capacitor/core@6 \
+            @capacitor/cli@6 \
+            @capacitor/android@6 \
+            @capacitor/filesystem@6 \
+            @capacitor/share@6 \
+            @capacitor/status-bar@6
           rm -rf android
           npx cap add android
           npx cap sync android
-          if [ -n "${ANDROID_HOME:-}" ]; then
-            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          fi
 
-      - name: Aplicar iconos de CorteRápido
-        run: |
-          for dir in android/app/src/main/res/mipmap-*; do
-            if [ -d "$dir" ]; then
-              if [ -f public/pwa-192x192.png ]; then
-                cp public/pwa-192x192.png "$dir/ic_launcher.png"
-                cp public/pwa-192x192.png "$dir/ic_launcher_round.png"
-              fi
-              if [ -f public/pwa-maskable-512x512.png ]; then
-                cp public/pwa-maskable-512x512.png "$dir/ic_launcher_foreground.png"
-              fi
-            fi
-          done
+      - name: Aplicar configuración nativa de CorteRápido (iconos, tema oscuro, permisos y compartir)
+        run: node scripts/configure-android.mjs
 
-      - name: Compilar APK de Android (Debug instalable)
+      - name: Compilar APK de Android (instalable)
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Preparar archivo APK final
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk CorteRapido.apk
           ls -lh CorteRapido.apk
+          echo "### CorteRápido APK listo" >> "$GITHUB_STEP_SUMMARY"
+          echo "Descarga el artefacto **CorteRapido-APK** abajo, descomprímelo e instala \`CorteRapido.apk\` en tu teléfono Android." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publicar CorteRapido.apk para descargar
         uses: actions/upload-artifact@v4

@@ -1,9 +1,10 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { AlertCircle, ArrowRight, Link2, Loader2, Upload, X } from 'lucide-react';
 import { SocialExtractResponse } from '../types/editor';
 
 interface SocialImportModalProps {
   isOpen: boolean;
+  initialUrl?: string;
   onClose: () => void;
   onExtracted: (result: SocialExtractResponse) => void;
   onFallbackUpload: () => void;
@@ -15,13 +16,21 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 export function SocialImportModal({
   isOpen,
+  initialUrl,
   onClose,
   onExtracted,
   onFallbackUpload,
 }: SocialImportModalProps) {
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(initialUrl || '');
   const [loading, setLoading] = useState(false);
   const [errorResult, setErrorResult] = useState<SocialExtractResponse | null>(null);
+
+  useEffect(() => {
+    if (isOpen && initialUrl) {
+      setUrl(initialUrl);
+      setErrorResult(null);
+    }
+  }, [isOpen, initialUrl]);
 
   if (!isOpen) return null;
 

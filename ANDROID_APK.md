@@ -1,19 +1,22 @@
-# Cómo generar el archivo real `CorteRapido.apk` para Android
+# Cómo generar e instalar `CorteRapido.apk` en Android
 
-Como este entorno web no incluye Java JDK ni Android SDK, dejé preparado el proyecto para compilar tu **`.apk` real instalable en Android** sin instalar nada en tu PC usando cualquiera de estas dos opciones:
+Todo el proyecto Android (Capacitor, iconos, tema oscuro, permisos de galería/audio, guardado nativo de videos y opción **Compartir enlace → CorteRápido** desde TikTok/Facebook/Instagram) ya está configurado automáticamente.
 
-## Opción 1: Automático con GitHub Actions (APK nativo Capacitor)
+## Opción 1: Automático con GitHub Actions (APK nativo completo)
 
-Ya incluí `capacitor.config.json` y el flujo `.github/workflows/build-apk.yml`:
+1. Sincroniza / sube este proyecto a tu repositorio de **GitHub** (el flujo se activa solo al subir a `main`/`master`).
+2. En GitHub, abre la pestaña **Actions** → **Build Android APK**.
+3. Si también quieres importar videos desde enlaces sociales dentro del APK, pulsa **Run workflow** y pega la URL HTTPS pública de tu app en `api_base_url` (o guárdala como variable de repositorio `VITE_API_BASE_URL`).
+4. Cuando termine (~3 minutos), descarga el artefacto **`CorteRapido-APK`**, descomprímelo e instala **`CorteRapido.apk`** en tu teléfono Android.
 
-1. Sube / sincroniza este proyecto con **GitHub**.
-2. Entra a tu repositorio en GitHub → pestaña **Actions**.
-3. Abre el flujo **Build Android APK** y pulsa **Run workflow** (si ya publicaste tu app en la nube, puedes pegar la URL HTTPS en `api_base_url` para que también funcione la extracción desde enlaces de Facebook/TikTok/Instagram dentro del APK; si lo dejas vacío, todo el editor, audio multipista, logo PNG, carátula y exportación siguen funcionando 100% sin conexión).
-4. Al terminar (~3 minutos), descarga el archivo **`CorteRapido-APK`** → **`CorteRapido.apk`**.
-5. Pásalo a tu teléfono Android, ábrelo y acepta **Instalar**.
+## Funciones nativas incluidas en el APK
 
-## Opción 2: Con PWABuilder (sin GitHub)
+- **Guardar y compartir nativo:** los videos exportados, pistas WAV, capturas PNG y carátulas JPG abren directamente la hoja nativa de compartir/guardar de Android.
+- **Compartir desde otras apps:** al pulsar **Compartir → CorteRápido** en TikTok, Facebook, Instagram o X, la app se abre con el enlace listo en el importador.
+- **Tema oscuro nativo:** barras de estado, navegación y fondo de carga en `#0B0C0F` con iconos adaptativos.
+- **Permisos listos:** acceso a videos, audios e imágenes para Android 13+ y versiones anteriores.
+
+## Opción 2: Sin GitHub (PWABuilder)
 
 1. **Publica** la app para obtener tu URL HTTPS pública.
-2. Abre [pwabuilder.com](https://www.pwabuilder.com/) y pega tu URL.
-3. Elige **Package for stores → Android → Download** para descargar tu archivo **`.apk` firmado** listo para instalar en Android.
+2. Abre [pwabuilder.com](https://www.pwabuilder.com/), pega tu URL y elige **Package for stores → Android → Download**.
