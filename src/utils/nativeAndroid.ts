@@ -1,7 +1,7 @@
 /**
  * Lightweight runtime bridge for Capacitor Android native plugins.
- * Works seamlessly in regular browsers / PWA (no-op fallback) and uses real
- * native Android APIs when packaged as a Capacitor APK.
+ * Works seamlessly in regular browsers / PWA (fallback) and uses real native
+ * Android APIs (MediaStore gallery saving, Share sheet, StatusBar) inside the APK.
  */
 
 interface CapacitorFilesystemPlugin {
@@ -28,6 +28,31 @@ interface CapacitorStatusBarPlugin {
   setStyle(options: { style: 'DARK' | 'LIGHT' | 'DEFAULT' }): Promise<void>;
 }
 
+interface CorteRapidoGalleryPlugin {
+  saveToGallery(options: {
+    base64: string;
+    filename: string;
+    mimeType: string;
+  }): Promise<{ saved: boolean; uri?: string; message?: string }>;
+}
+
+export interface CorteRapidoUpdaterPlugin {
+  getAppInfo(): Promise<{ packageName: string; versionName: string; versionCode: number }>;
+  downloadApk(options: {
+    url: string;
+    filename: string;
+    expectedSha256?: string;
+  }): Promise<{ path: string; sizeBytes: number; sha256: string; sha256Verified: boolean }>;
+  installApk(options: {
+    path: string;
+  }): Promise<{ installed: boolean; needsPermission: boolean }>;
+  openUrl(options: { url: string }): Promise<void>;
+  addListener?(
+    eventName: 'downloadProgress',
+    cb: (data: { progress: number; receivedBytes: number; totalBytes: number }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
 interface CapacitorBridge {
   isNativePlatform?: () => boolean;
   getPlatform?: () => string;
@@ -35,6 +60,8 @@ interface CapacitorBridge {
     Filesystem?: CapacitorFilesystemPlugin;
     Share?: CapacitorSharePlugin;
     StatusBar?: CapacitorStatusBarPlugin;
+    CorteRapidoGallery?: CorteRapidoGalleryPlugin;
+    CorteRapidoUpdater?: CorteRapidoUpdaterPlugin;
   };
 }
 
@@ -83,7 +110,141 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 function sanitizeFilename(name: string): string {
   const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  return cleaned || `corterapido_${Date.now()}.bin`;
+  return cleaned || `corterapido_${Date.now()}.mp4`;
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/**
+ * Automatically saves exported video or image to the Android device Gallery
+ * (via native MediaStore in the APK) or downloads it automatically on web/PWA.
+ */
+export async function saveExportToGalleryAuto(
+  blob: Blob,
+  filename: string,
+): Promise<{ savedToGallery: boolean; message: string }> {
+  const safeName = sanitizeFilename(filename);
+
+  if (isNativeAndroid()) {
+    const gallery = window.Capacitor?.Plugins?.CorteRapidoGallery;
+    if (gallery) {
+      try {
+        const base64 = await blobToBase64(blob);
+        const res = await gallery.saveToGallery({
+          base64,
+          filename: safeName,
+          mimeType: blob.type || 'video/mp4',
+        });
+        if (res?.saved) {
+          return {
+            savedToGallery: true,
+            message: 'Guardado automáticamente en tu galería (álbum CorteRápido).',
+          };
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    // Secondary fallback inside older APK builds without gallery plugin
+    const fs = window.Capacitor?.Plugins?.Filesystem;
+    if (fs) {
+      try {
+        const base64 = await blobToBase64(blob);
+        await fs.writeFile({
+          path: safeName,
+          data: base64,
+          directory: 'DOCUMENTS',
+          recursive: true,
+        });
+        return {
+          savedToGallery: true,
+          message: 'Guardado en Documentos. También puedes usar Compartir para enviarlo a tu galería.',
+        };
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      savedToGallery: false,
+      message: 'Renderizado listo. Pulsa Compartir video para guardarlo o enviarlo.',
+    };
+  }
+
+  // Web / PWA: trigger instant browser download
+  triggerBrowserDownload(blob, safeName);
+  return {
+    savedToGallery: true,
+    message: 'Descarga iniciada automáticamente en tu dispositivo.',
+  };
+}
+
+/**
+ * Opens native Share sheet (Capacitor Share on Android APK, Web Share API on
+ * mobile browsers, or falls back to saving a copy).
+ */
+export async function shareExportedBlob(blob: Blob, filename: string): Promise<boolean> {
+  const safeName = sanitizeFilename(filename);
+
+  if (isNativeAndroid()) {
+    const fs = window.Capacitor?.Plugins?.Filesystem;
+    const share = window.Capacitor?.Plugins?.Share;
+    if (fs && share) {
+      try {
+        const base64Data = await blobToBase64(blob);
+        const written = await fs.writeFile({
+          path: safeName,
+          data: base64Data,
+          directory: 'CACHE',
+          recursive: true,
+        });
+        try {
+          await share.share({
+            title: safeName,
+            files: [written.uri],
+            dialogTitle: 'Compartir video',
+          });
+        } catch {
+          await share.share({
+            title: safeName,
+            url: written.uri,
+            dialogTitle: 'Compartir video',
+          });
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  // Web Share API Level 2 (supports files on Android Chrome / iOS Safari)
+  try {
+    const file = new File([blob], safeName, { type: blob.type || 'video/mp4' });
+    const nav = navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
+    if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+      await nav.share({
+        title: safeName,
+        files: [file],
+      });
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  triggerBrowserDownload(blob, safeName);
+  return true;
 }
 
 /**
@@ -124,10 +285,6 @@ export async function saveBlobOnNativeAndroid(blob: Blob, filename: string): Pro
   }
 }
 
-/**
- * Extracts the first HTTP(S) URL from text shared from apps like TikTok,
- * Facebook, Instagram, or X into CorteRápido on Android.
- */
 export function extractFirstUrl(rawText: string): string | null {
   const match = rawText.match(/https?:\/\/[^\s"'<>]+/i);
   return match ? match[0] : null;

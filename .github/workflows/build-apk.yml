@@ -11,7 +11,7 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -30,6 +30,12 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "17"
+
+      - name: Conservar firma de APK para permitir actualizaciones directas
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: corterapido-debug-keystore-v1
 
       - name: Verificar Android SDK 34 y Build-Tools 34.0.0
         run: |
@@ -50,9 +56,22 @@ jobs:
           fi
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
+      - name: Definir versión incremental automática
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "APP_SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "Versión de esta compilación: v$VERSION_NAME (code $VERSION_CODE, $SHORT_SHA)"
+
       - name: Instalar dependencias y compilar app web
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_APP_VERSION_CODE: ${{ github.run_number }}
+          VITE_APP_VERSION_NAME: 1.0.${{ github.run_number }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund --legacy-peer-deps
@@ -78,28 +97,65 @@ jobs:
           echo "=== Complementos nativos detectados ==="
           cat android/app/src/main/assets/capacitor.plugins.json
 
-      - name: Aplicar configuración nativa de CorteRápido (iconos, tema oscuro, permisos y compartir)
+      - name: Aplicar configuración nativa de CorteRápido (iconos, tema oscuro, galería y actualizador)
+        env:
+          APP_VERSION_CODE: ${{ env.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ env.APP_VERSION_NAME }}
         run: |
           node scripts/configure-android.mjs
           echo "=== Contenido de mipmap-anydpi-v26 ==="
           ls -la android/app/src/main/res/mipmap-anydpi-v26 || true
 
-      - name: Compilar APK de Android (instalable)
+      - name: Compilar APK de Android (instalable y actualizable)
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Preparar archivo APK final
+      - name: Preparar archivo APK final y manifiesto de actualización
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk CorteRapido.apk
+          APK_SHA256="$(sha256sum CorteRapido.apk | awk '{print $1}')"
+          APK_SIZE="$(stat -c%s CorteRapido.apk)"
+          COMMIT_MSG="$(git log -1 --pretty=%s | tr '"' "'")"
+          PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          cat > update-manifest.json <<EOF
+          {
+            "versionCode": ${APP_VERSION_CODE},
+            "versionName": "${APP_VERSION_NAME}",
+            "commitSha": "${APP_SHORT_SHA}",
+            "notes": "${COMMIT_MSG}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "apkName": "CorteRapido.apk",
+            "sizeBytes": ${APK_SIZE},
+            "sha256": "${APK_SHA256}"
+          }
+          EOF
+          cat update-manifest.json
           ls -lh CorteRapido.apk
-          echo "### CorteRápido APK listo" >> "$GITHUB_STEP_SUMMARY"
-          echo "Descarga el artefacto **CorteRapido-APK** abajo, descomprímelo e instala \`CorteRapido.apk\` en tu teléfono Android." >> "$GITHUB_STEP_SUMMARY"
+          echo "### CorteRápido v${APP_VERSION_NAME} listo" >> "$GITHUB_STEP_SUMMARY"
+          echo "Descarga el artefacto **CorteRapido-APK** o la Release **v${APP_VERSION_NAME}**. Las apps ya instaladas detectarán esta versión automáticamente." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publicar CorteRapido.apk para descargar
+      - name: Publicar Release en GitHub (para actualización automática dentro de la app)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${APP_VERSION_NAME}"
+          NOTES="$(git log -1 --pretty=%s)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" CorteRapido.apk update-manifest.json --clobber
+          else
+            gh release create "$TAG" CorteRapido.apk update-manifest.json \
+              --title "CorteRápido $TAG" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Publicar CorteRapido.apk como artefacto
         uses: actions/upload-artifact@v4
         with:
           name: CorteRapido-APK
-          path: CorteRapido.apk
+          path: |
+            CorteRapido.apk
+            update-manifest.json
           retention-days: 30

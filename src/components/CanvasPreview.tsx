@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link2, Loader2, PlaySquare, Upload } from 'lucide-react';
-import { getPresetById, LogoConfig, SelectedLayer, VideoTransform } from '../types/editor';
-import { getLogoBoundingBox, renderCompositionFrame } from '../utils/canvasRenderer';
+import { getPresetById, LogoConfig, SelectedLayer, TextLayer, VideoTransform } from '../types/editor';
+import { getLogoBoundingBox, getTextBoundingBox, renderCompositionFrame } from '../utils/canvasRenderer';
 
 interface CanvasPreviewProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -10,19 +10,21 @@ interface CanvasPreviewProps {
   isLoadingSample: boolean;
   transform: VideoTransform;
   logo: LogoConfig;
+  textLayers: TextLayer[];
   currentTime: number;
   duration: number;
   selectedLayer: SelectedLayer;
   onSelectLayer: (layer: SelectedLayer) => void;
   onTransformChange: (patch: Partial<VideoTransform>) => void;
   onLogoChange: (patch: Partial<LogoConfig>) => void;
+  onUpdateText: (id: string, patch: Partial<TextLayer>) => void;
   onUploadFile: (file: File) => void;
   onOpenUpload: () => void;
   onOpenSocialImport: () => void;
   onLoadSample: () => void;
 }
 
-type DragMode = 'video-pan' | 'logo-move' | 'logo-resize' | null;
+type DragMode = 'video-pan' | 'logo-move' | 'logo-resize' | 'text-move' | 'text-resize' | null;
 
 export function CanvasPreview({
   videoRef,
@@ -31,12 +33,14 @@ export function CanvasPreview({
   isLoadingSample,
   transform,
   logo,
+  textLayers,
   currentTime,
   duration,
   selectedLayer,
   onSelectLayer,
   onTransformChange,
   onLogoChange,
+  onUpdateText,
   onUploadFile,
   onOpenUpload,
   onOpenSocialImport,
@@ -57,6 +61,11 @@ export function CanvasPreview({
     logoY: number;
     logoScale: number;
     logoCenterClientDist: number;
+    textId?: string;
+    textX?: number;
+    textY?: number;
+    textFontSize?: number;
+    textCenterClientDist?: number;
   } | null>(null);
 
   const preset = getPresetById(transform.aspectRatio);
@@ -110,13 +119,14 @@ export function CanvasPreview({
       logoImage,
       transform,
       logo,
+      textLayers,
       currentTime,
       duration,
       showGuides: hasVideo,
       selectedLayer: hasVideo ? selectedLayer : null,
       isDragging: Boolean(dragMode),
     });
-  }, [stageSize, hasVideo, videoRef, logoImage, transform, logo, currentTime, duration, selectedLayer, dragMode]);
+  }, [stageSize, hasVideo, videoRef, logoImage, transform, logo, textLayers, currentTime, duration, selectedLayer, dragMode]);
 
   useEffect(() => {
     if (!hasVideo) {
@@ -132,6 +142,18 @@ export function CanvasPreview({
     return () => cancelAnimationFrame(rafId);
   }, [hasVideo, renderNow]);
 
+  // Redraw immediately once Google Fonts finish loading so custom typography renders crisply
+  useEffect(() => {
+    if (typeof document === 'undefined' || !('fonts' in document)) return;
+    let active = true;
+    document.fonts.ready.then(() => {
+      if (active) renderNow();
+    });
+    return () => {
+      active = false;
+    };
+  }, [textLayers, renderNow]);
+
   const getPointerCanvasNorm = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { nx: 0.5, ny: 0.5, px: 0, py: 0, cw: 1, ch: 1 };
@@ -146,6 +168,58 @@ export function CanvasPreview({
       cw: rect.width,
       ch: rect.height,
     };
+  };
+
+  const hitTestText = (px: number, py: number, cw: number, ch: number): { id: string; part: 'corner' | 'body' } | null => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!ctx || textLayers.length === 0) return null;
+
+    const selectedTextId = selectedLayer && typeof selectedLayer === 'object' && selectedLayer.kind === 'text'
+      ? selectedLayer.id
+      : null;
+
+    // Reverse order so topmost text layer wins hit-testing
+    for (let i = textLayers.length - 1; i >= 0; i--) {
+      const layer = textLayers[i];
+      if (!layer.text.trim()) continue;
+      const visible =
+        layer.fullDuration || (currentTime >= layer.startSec && currentTime <= (layer.endSec > 0 ? layer.endSec : duration || Infinity));
+      if (!visible) continue;
+
+      const box = getTextBoundingBox(ctx, cw, ch, layer);
+      const pad = 10;
+      const cx = layer.x * cw;
+      const cy = layer.y * ch;
+      const rad = (-layer.rotation * Math.PI) / 180;
+      const dx = px - cx;
+      const dy = py - cy;
+      const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+      const halfW = box.w / 2 + pad;
+      const halfH = box.h / 2 + pad;
+
+      if (selectedTextId === layer.id) {
+        const handleRadius = 15;
+        const corners = [
+          [-halfW, -halfH],
+          [halfW, -halfH],
+          [-halfW, halfH],
+          [halfW, halfH],
+        ];
+        for (const [hx, hy] of corners) {
+          if (Math.hypot(lx - hx, ly - hy) <= handleRadius) {
+            return { id: layer.id, part: 'corner' };
+          }
+        }
+      }
+
+      if (Math.abs(lx) <= halfW && Math.abs(ly) <= halfH) {
+        return { id: layer.id, part: 'body' };
+      }
+    }
+
+    return null;
   };
 
   const hitTestLogo = (px: number, py: number, cw: number, ch: number): 'corner' | 'body' | null => {
@@ -193,11 +267,58 @@ export function CanvasPreview({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!hasVideo) return;
     const { px, py, cw, ch } = getPointerCanvasNorm(e.clientX, e.clientY);
-    const logoHit = hitTestLogo(px, py, cw, ch);
     const canvasRect = canvasRef.current?.getBoundingClientRect();
     if (!canvasRect) return;
 
+    const textHit = hitTestText(px, py, cw, ch);
+    const logoHit = textHit ? null : hitTestLogo(px, py, cw, ch);
+
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (textHit) {
+      const target = textLayers.find((t) => t.id === textHit.id);
+      if (target) {
+        onSelectLayer({ kind: 'text', id: target.id });
+        if (textHit.part === 'corner') {
+          const cx = canvasRect.left + target.x * cw;
+          const cy = canvasRect.top + target.y * ch;
+          setDragMode('text-resize');
+          dragStartRef.current = {
+            clientX: e.clientX,
+            clientY: e.clientY,
+            panX: transform.panX,
+            panY: transform.panY,
+            logoX: logo.x,
+            logoY: logo.y,
+            logoScale: logo.scale,
+            logoCenterClientDist: 1,
+            textId: target.id,
+            textX: target.x,
+            textY: target.y,
+            textFontSize: target.fontSize,
+            textCenterClientDist: Math.max(16, Math.hypot(e.clientX - cx, e.clientY - cy)),
+          };
+        } else {
+          setDragMode('text-move');
+          dragStartRef.current = {
+            clientX: e.clientX,
+            clientY: e.clientY,
+            panX: transform.panX,
+            panY: transform.panY,
+            logoX: logo.x,
+            logoY: logo.y,
+            logoScale: logo.scale,
+            logoCenterClientDist: 1,
+            textId: target.id,
+            textX: target.x,
+            textY: target.y,
+            textFontSize: target.fontSize,
+            textCenterClientDist: 1,
+          };
+        }
+        return;
+      }
+    }
 
     if (logoHit === 'corner') {
       onSelectLayer('logo');
@@ -252,7 +373,6 @@ export function CanvasPreview({
     if (dragMode === 'video-pan') {
       let nextPanX = dragStartRef.current.panX + dx / (rect.width * 0.65);
       let nextPanY = dragStartRef.current.panY + dy / (rect.height * 0.65);
-      // Gentle center snap
       if (Math.abs(nextPanX) < 0.025) nextPanX = 0;
       if (Math.abs(nextPanY) < 0.025) nextPanY = 0;
       onTransformChange({
@@ -262,7 +382,6 @@ export function CanvasPreview({
     } else if (dragMode === 'logo-move') {
       let nextX = dragStartRef.current.logoX + dx / rect.width;
       let nextY = dragStartRef.current.logoY + dy / rect.height;
-      // Snap to horizontal / vertical center
       if (Math.abs(nextX - 0.5) < 0.02) nextX = 0.5;
       if (Math.abs(nextY - 0.5) < 0.02) nextY = 0.5;
       onLogoChange({
@@ -276,6 +395,27 @@ export function CanvasPreview({
       const factor = dist / dragStartRef.current.logoCenterClientDist;
       const nextScale = Math.max(0.06, Math.min(0.9, dragStartRef.current.logoScale * factor));
       onLogoChange({ scale: nextScale });
+    } else if (dragMode === 'text-move' && dragStartRef.current.textId) {
+      let nextX = (dragStartRef.current.textX ?? 0.5) + dx / rect.width;
+      let nextY = (dragStartRef.current.textY ?? 0.25) + dy / rect.height;
+      if (Math.abs(nextX - 0.5) < 0.022) nextX = 0.5;
+      if (Math.abs(nextY - 0.5) < 0.022) nextY = 0.5;
+      onUpdateText(dragStartRef.current.textId, {
+        x: Math.max(0.05, Math.min(0.95, nextX)),
+        y: Math.max(0.05, Math.min(0.95, nextY)),
+      });
+    } else if (dragMode === 'text-resize' && dragStartRef.current.textId) {
+      const target = textLayers.find((t) => t.id === dragStartRef.current?.textId);
+      if (target) {
+        const cx = rect.left + target.x * rect.width;
+        const cy = rect.top + target.y * rect.height;
+        const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+        const factor = dist / (dragStartRef.current.textCenterClientDist || 1);
+        const nextFontSize = Math.round(
+          Math.max(20, Math.min(160, (dragStartRef.current.textFontSize ?? 68) * factor)),
+        );
+        onUpdateText(target.id, { fontSize: nextFontSize });
+      }
     }
   };
 
@@ -399,7 +539,7 @@ export function CanvasPreview({
       {/* Subtle canvas interaction hint */}
       {hasVideo && (
         <div className="hidden sm:block absolute bottom-3 left-1/2 -translate-x-1/2 pointer-events-none text-[11px] text-slate-400 bg-black/55 backdrop-blur-xs px-3 py-1 rounded-md border border-white/[0.08] whitespace-nowrap">
-          Arrastra el video o el logo para encuadrar · Rueda para zoom
+          Arrastra el texto, logo o video · Esquinas para redimensionar · Rueda para zoom
         </div>
       )}
     </div>

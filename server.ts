@@ -929,7 +929,237 @@ async function createServer() {
     res.json({
       ok: true,
       cobaltConfigured: Boolean((process.env.COBALT_API_URL || '').trim()),
+      updaterConfigured: Boolean((process.env.GITHUB_TOKEN || '').trim()),
     });
+  });
+
+  // Android in-app auto-updater endpoints (supports private GitHub repos via server-side GITHUB_TOKEN)
+  const GITHUB_REPO_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+  const MAX_APK_BYTES = 150 * 1024 * 1024;
+
+  function resolveAllowedRepo(rawQuery: unknown): string | null {
+    const envRepo = (process.env.GITHUB_REPO || '').trim();
+    const candidate = typeof rawQuery === 'string' && rawQuery.trim() ? rawQuery.trim() : envRepo || 'Paulolaya/polz1to';
+    if (!GITHUB_REPO_RE.test(candidate)) return null;
+    if (envRepo && candidate.toLowerCase() !== envRepo.toLowerCase()) {
+      return null;
+    }
+    return candidate;
+  }
+
+  function buildGithubHeaders(accept: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: accept,
+      'User-Agent': 'CorteRapido-Updater/1.0',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    const token = (process.env.GITHUB_TOKEN || '').trim();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  function parseVersionCodeFromTag(tag: string): number {
+    const parts = tag.replace(/^v/i, '').split('.');
+    const last = Number(parts[parts.length - 1]);
+    return Number.isFinite(last) && last > 0 ? Math.floor(last) : 0;
+  }
+
+  app.get('/api/app-update/latest', async (req: Request, res: Response) => {
+    const repo = resolveAllowedRepo(req.query.repo);
+    if (!repo) {
+      res.status(400).json({ ok: false, message: 'Repositorio inválido.' });
+      return;
+    }
+    const hasToken = Boolean((process.env.GITHUB_TOKEN || '').trim());
+
+    try {
+      const ghRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+        headers: buildGithubHeaders('application/vnd.github+json'),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (ghRes.status === 404) {
+        res.status(404).json({
+          ok: false,
+          privateOrEmpty: true,
+          message: hasToken
+            ? 'Aún no hay una versión publicada en GitHub Releases.'
+            : 'No se encontró la versión pública. Si el repositorio es privado, añade GITHUB_TOKEN en Cloud Run o hazlo público.',
+        });
+        return;
+      }
+
+      if (!ghRes.ok) {
+        res.status(502).json({
+          ok: false,
+          message: `GitHub respondió con estado ${ghRes.status}.`,
+        });
+        return;
+      }
+
+      const release = (await ghRes.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+        assets?: Array<{
+          id?: number;
+          name?: string;
+          size?: number;
+          browser_download_url?: string;
+        }>;
+      };
+
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const apkAsset =
+        assets.find((a) => (a.name || '').toLowerCase() === 'corterapido.apk') ||
+        assets.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+
+      if (!apkAsset || !apkAsset.id) {
+        res.status(404).json({
+          ok: false,
+          message: 'La última versión publicada aún no incluye un archivo APK.',
+        });
+        return;
+      }
+
+      let versionCode = parseVersionCodeFromTag(release.tag_name || '');
+      let versionName = (release.tag_name || '1.0.0').replace(/^v/i, '');
+      let notes = (release.body || '').trim();
+      let sha256: string | undefined;
+      let sizeBytes = Number(apkAsset.size || 0);
+      let publishedAt = release.published_at || '';
+      let commitSha: string | undefined;
+
+      const manifestAsset = assets.find((a) => (a.name || '').toLowerCase() === 'update-manifest.json');
+      if (manifestAsset?.id) {
+        try {
+          const mfRes = await fetch(`https://api.github.com/repos/${repo}/releases/assets/${manifestAsset.id}`, {
+            headers: buildGithubHeaders('application/octet-stream'),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (mfRes.ok) {
+            const mf = (await mfRes.json()) as {
+              versionCode?: number;
+              versionName?: string;
+              notes?: string;
+              sha256?: string;
+              sizeBytes?: number;
+              publishedAt?: string;
+              commitSha?: string;
+            };
+            if (typeof mf.versionCode === 'number' && mf.versionCode > 0) versionCode = mf.versionCode;
+            if (typeof mf.versionName === 'string' && mf.versionName.trim()) versionName = mf.versionName.trim();
+            if (typeof mf.notes === 'string' && mf.notes.trim()) notes = mf.notes.trim();
+            if (typeof mf.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(mf.sha256.trim())) {
+              sha256 = mf.sha256.trim().toLowerCase();
+            }
+            if (typeof mf.sizeBytes === 'number' && mf.sizeBytes > 0) sizeBytes = mf.sizeBytes;
+            if (typeof mf.publishedAt === 'string' && mf.publishedAt) publishedAt = mf.publishedAt;
+            if (typeof mf.commitSha === 'string' && mf.commitSha) commitSha = mf.commitSha;
+          }
+        } catch {
+          // Optional manifest; fall back to release metadata
+        }
+      }
+
+      const downloadPath = hasToken
+        ? `/api/app-update/download?repo=${encodeURIComponent(repo)}&assetId=${apkAsset.id}`
+        : apkAsset.browser_download_url || '';
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        repo,
+        tagName: release.tag_name || `v${versionName}`,
+        versionCode,
+        versionName,
+        commitSha,
+        publishedAt,
+        notes: notes || release.name || `Actualización v${versionName}`,
+        apkName: apkAsset.name || 'CorteRapido.apk',
+        sizeBytes,
+        sha256,
+        proxied: hasToken,
+        downloadUrl: downloadPath,
+        releaseUrl: release.html_url || `https://github.com/${repo}/releases/latest`,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'No se pudo comprobar actualizaciones con GitHub en este momento.',
+      });
+    }
+  });
+
+  app.get('/api/app-update/download', async (req: Request, res: Response) => {
+    const repo = resolveAllowedRepo(req.query.repo);
+    const assetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+    if (!repo || !/^\d+$/.test(assetId)) {
+      res.status(400).send('Parámetros de descarga inválidos');
+      return;
+    }
+
+    try {
+      const upstream = await fetch(`https://api.github.com/repos/${repo}/releases/assets/${assetId}`, {
+        headers: buildGithubHeaders('application/octet-stream'),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(120000),
+      });
+
+      if (!upstream.ok) {
+        res.status(upstream.status).send('No se pudo descargar el APK desde GitHub.');
+        return;
+      }
+
+      const len = Number(upstream.headers.get('content-length') || 0);
+      if (len > MAX_APK_BYTES) {
+        res.status(413).send('El APK excede el tamaño máximo permitido.');
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="CorteRapido.apk"');
+      res.setHeader('Cache-Control', 'no-store');
+      if (len > 0) res.setHeader('Content-Length', String(len));
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      let sent = 0;
+      const pump = async () => {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sent += value.byteLength;
+          if (sent > MAX_APK_BYTES) {
+            await reader.cancel();
+            res.end();
+            return;
+          }
+          if (!res.write(Buffer.from(value))) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+        res.end();
+      };
+      req.on('close', () => {
+        reader.cancel().catch(() => {});
+      });
+      await pump();
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Error al transmitir el APK de actualización.');
+      } else {
+        res.end();
+      }
+    }
   });
 
   app.post('/api/extract-social', async (req: Request, res: Response) => {

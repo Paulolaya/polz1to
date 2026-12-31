@@ -13,15 +13,19 @@ import {
   Film,
   FlipHorizontal2,
   FlipVertical2,
+  Focus,
+  Gauge,
   Image as ImageIcon,
   Layers,
   Loader2,
   Maximize2,
+  Palette,
   RotateCcw,
   RotateCw,
   Scissors,
   Sparkles,
   Trash2,
+  Type,
   Unlink2,
   Upload,
   Volume2,
@@ -31,17 +35,23 @@ import {
   ActivePanelTab,
   ASPECT_PRESETS,
   AutoFrameMode,
+  AutoTrackSensitivity,
+  COLOR_FILTER_PRESETS,
+  ColorFilterPresetId,
   CoverConfig,
   ExportOptions,
   ExtraAudioTrack,
   getPresetById,
+  INITIAL_AUTO_TRACK,
   LogoConfig,
   OriginalAudioConfig,
+  TextLayer,
   VideoTransform,
 } from '../types/editor';
 import { detectBestRecorderMime } from '../utils/exportVideo';
 import { formatTime } from '../utils/audioUtils';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TextEditorSection } from './TextEditorSection';
 
 interface InspectorPanelProps {
   activeTab: ActivePanelTab;
@@ -95,11 +105,24 @@ interface InspectorPanelProps {
   onStartExport: () => void;
   onCancelExport: () => void;
   onExportFrame: () => void;
+  textLayers: TextLayer[];
+  selectedTextId: string | null;
+  onSelectText: (id: string | null) => void;
+  onAddText: (presetStyle?: Partial<TextLayer>) => void;
+  onUpdateText: (id: string, patch: Partial<TextLayer>) => void;
+  onDuplicateText: (id: string) => void;
+  onRemoveText: (id: string) => void;
+  isAnalyzingTrack: boolean;
+  autoTrackProgress: number;
+  onAnalyzeAutoTrack: (sensitivity?: AutoTrackSensitivity) => void;
+  onCancelAutoTrack: () => void;
+  onToggleAutoTrack: (enabled: boolean) => void;
 }
 
 const TABS: { id: ActivePanelTab; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'format', label: 'Formato', icon: Layers },
   { id: 'video', label: 'Encuadre', icon: Crop },
+  { id: 'text', label: 'Texto', icon: Type },
   { id: 'logo', label: 'Logo', icon: ImageIcon },
   { id: 'audio', label: 'Audio', icon: AudioLines },
   { id: 'cover', label: 'Carátula', icon: Sparkles },
@@ -171,6 +194,18 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onStartExport,
     onCancelExport,
     onExportFrame,
+    textLayers,
+    selectedTextId,
+    onSelectText,
+    onAddText,
+    onUpdateText,
+    onDuplicateText,
+    onRemoveText,
+    isAnalyzingTrack,
+    autoTrackProgress,
+    onAnalyzeAutoTrack,
+    onCancelAutoTrack,
+    onToggleAutoTrack,
   } = props;
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -516,6 +551,156 @@ export function InspectorPanel(props: InspectorPanelProps) {
             </div>
           </div>
 
+          {/* Smart Auto-Tracking */}
+          <div className="pt-4 border-t border-white/[0.07] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
+                <h2 className="text-xs font-semibold text-slate-200">Auto-seguimiento</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleAutoTrack(!(transform.autoTrack?.enabled))}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  transform.autoTrack?.enabled
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-white/[0.07] text-slate-400 hover:text-white'
+                }`}
+              >
+                {transform.autoTrack?.enabled ? 'Activo' : 'Desactivado'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Mueve el encuadre automáticamente para seguir la acción principal manteniendo todo el video sin bordes negros.
+            </p>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+              {(
+                [
+                  { id: 'smooth', label: 'Suave' },
+                  { id: 'balanced', label: 'Equilibrado' },
+                  { id: 'fast', label: 'Rápido' },
+                ] as { id: AutoTrackSensitivity; label: string }[]
+              ).map((opt) => {
+                const currentSens = transform.autoTrack?.sensitivity || 'balanced';
+                const active = currentSens === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const prevTrack = transform.autoTrack || INITIAL_AUTO_TRACK;
+                      onTransformChange({ autoTrack: { ...prevTrack, sensitivity: opt.id } });
+                    }}
+                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {isAnalyzingTrack ? (
+              <div className="space-y-2">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-blue-300 flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Analizando movimiento…
+                  </span>
+                  <span className="font-mono-tabular text-white">{Math.round(autoTrackProgress * 100)}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full bg-[#2563EB] transition-[width] duration-150"
+                    style={{ width: `${Math.max(4, autoTrackProgress * 100)}%` }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={onCancelAutoTrack}
+                  className="w-full py-1.5 text-[11px] text-red-300 bg-red-500/10 hover:bg-red-500/20 rounded-md cursor-pointer"
+                >
+                  Cancelar análisis
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!hasVideo}
+                onClick={() => onAnalyzeAutoTrack(transform.autoTrack?.sensitivity || 'balanced')}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+              >
+                <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
+                {transform.autoTrack?.keyframes?.length
+                  ? `Reanalizar (${transform.autoTrack.keyframes.length} puntos)`
+                  : 'Analizar video'}
+              </button>
+            )}
+          </div>
+
+          {/* Playback Speed */}
+          <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Gauge className="w-3.5 h-3.5 text-[#60A5FA]" />
+                <h2 className="text-xs font-semibold text-slate-200">Velocidad del video</h2>
+              </div>
+              <span className="text-[11px] font-mono-tabular text-slate-300">
+                {(transform.playbackSpeed || 1).toFixed(2).replace(/\.00$/, '')}×
+              </span>
+            </div>
+            <div className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((spd) => {
+                const active = Math.abs((transform.playbackSpeed || 1) - spd) < 0.01;
+                return (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => onTransformChange({ playbackSpeed: spd })}
+                    className={`py-1.5 text-[11px] font-mono-tabular font-medium rounded-md transition-colors cursor-pointer ${
+                      active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {spd}×
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Quick Color Filters */}
+          <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+            <div className="flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <h2 className="text-xs font-semibold text-slate-200">Filtros rápidos</h2>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {COLOR_FILTER_PRESETS.map((preset) => {
+                const currentId: ColorFilterPresetId = transform.filterPreset || 'original';
+                const active = currentId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onTransformChange({
+                        filterPreset: preset.id,
+                        adjustments: { ...preset.adjustments },
+                      })
+                    }
+                    className={`py-2 px-1 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
+                        : 'bg-[#181B23] border-white/[0.06] text-slate-300 hover:border-white/[0.16]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="pt-4 border-t border-white/[0.07] space-y-3">
             <button
               type="button"
@@ -573,7 +758,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => onAdjustmentsChange({ brightness: 100, contrast: 100, saturation: 100 })}
+                  onClick={() => {
+                    onTransformChange({ filterPreset: 'original' });
+                    onAdjustmentsChange({ brightness: 100, contrast: 100, saturation: 100 });
+                  }}
                   className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
                 >
                   Restablecer color
@@ -582,6 +770,21 @@ export function InspectorPanel(props: InspectorPanelProps) {
             )}
           </div>
         </div>
+      )}
+
+      {/* ================= TEXTO CON ESTILOS Y FUENTES MODERNAS ================= */}
+      {activeTab === 'text' && (
+        <TextEditorSection
+          textLayers={textLayers}
+          selectedTextId={selectedTextId}
+          duration={duration}
+          currentTime={currentTime}
+          onSelectText={onSelectText}
+          onAddText={onAddText}
+          onUpdateText={onUpdateText}
+          onDuplicateText={onDuplicateText}
+          onRemoveText={onRemoveText}
+        />
       )}
 
       {/* ================= LOGO PNG TRANSPARENTE ================= */}
@@ -1402,10 +1605,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
         </div>
       )}
 
-      {/* Mobile Android Fixed Bottom Navigation Rail */}
+      {/* Mobile Android Fixed Bottom Navigation Rail (scrollable for 7 tools) */}
       <nav
         aria-label="Herramientas del editor"
-        className="lg:hidden shrink-0 h-[60px] bg-[#101217] border-t border-white/[0.08] flex items-center justify-around px-1 z-40 pb-[env(safe-area-inset-bottom)]"
+        className="lg:hidden shrink-0 h-[60px] bg-[#101217] border-t border-white/[0.08] flex items-center gap-0.5 overflow-x-auto px-1 z-40 pb-[env(safe-area-inset-bottom)]"
       >
         {TABS.map(({ id, label, icon: Icon }) => {
           const isActive = activeTab === id && mobileSheetOpen;
@@ -1414,7 +1617,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
               key={id}
               type="button"
               onClick={() => handleMobileTabClick(id)}
-              className={`flex-1 h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`flex-1 min-w-[56px] h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
                 isActive ? 'text-[#60A5FA]' : 'text-slate-400 hover:text-slate-200'
               }`}
             >

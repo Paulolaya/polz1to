@@ -2,16 +2,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Info, X } from 'lucide-react';
 import {
   ActivePanelTab,
+  AutoTrackSensitivity,
   CoverConfig,
+  createDefaultTextLayer,
+  ExportCompleteResult,
   ExportOptions,
   ExtraAudioTrack,
+  INITIAL_AUTO_TRACK,
   INITIAL_COVER_CONFIG,
   INITIAL_ORIGINAL_AUDIO,
   INITIAL_VIDEO_TRANSFORM,
   LogoConfig,
   OriginalAudioConfig,
+  SavedProjectSummary,
   SelectedLayer,
   SocialExtractResponse,
+  TextLayer,
   VideoSource,
   VideoTransform,
 } from './types/editor';
@@ -31,16 +37,56 @@ import {
 } from './utils/audioUtils';
 import { captureFrameDataUrl, exportComposedVideo, exportFrameAsPng } from './utils/exportVideo';
 import { generateSampleVideoFile } from './utils/sampleVideo';
-import { configureAndroidSystemBars, listenForSharedLink } from './utils/nativeAndroid';
+import {
+  configureAndroidSystemBars,
+  listenForSharedLink,
+  saveExportToGalleryAuto,
+  shareExportedBlob,
+} from './utils/nativeAndroid';
+import { analyzeVideoAutoTrack } from './utils/autoTrack';
+import {
+  deleteProjectRecord,
+  duplicateProjectRecord,
+  listSavedProjects,
+  loadProjectRecord,
+  renameProjectRecord,
+  saveProjectRecord,
+  serializeAudioTrack,
+} from './utils/projectStore';
 import { TopBar } from './components/TopBar';
 import { CanvasPreview } from './components/CanvasPreview';
 import { InspectorPanel } from './components/InspectorPanel';
 import { TimelinePanel } from './components/TimelinePanel';
 import { SocialImportModal } from './components/SocialImportModal';
+import { ProjectsModal } from './components/ProjectsModal';
+import { ExportCompleteModal } from './components/ExportCompleteModal';
+import { UpdateModal } from './components/UpdateModal';
+import {
+  downloadUpdateApk,
+  fetchLatestRelease,
+  getAutoDownloadPref,
+  getInstalledAppInfo,
+  InstalledAppInfo,
+  installDownloadedApk,
+  openExternalUrl,
+  RemoteReleaseInfo,
+  setAutoDownloadPref,
+  UpdateStatus,
+} from './utils/appUpdater';
 
 interface ToastMessage {
   kind: 'success' | 'info' | 'error';
   text: string;
+}
+
+interface EditorSnapshot {
+  transform: VideoTransform;
+  logo: LogoConfig;
+  textLayers: TextLayer[];
+}
+
+function createProjectId(): string {
+  return `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export default function App() {
@@ -51,6 +97,16 @@ export default function App() {
   const [selectedLayer, setSelectedLayer] = useState<SelectedLayer>('logo');
   const [isSocialModalOpen, setIsSocialModalOpen] = useState(false);
   const [sharedSocialUrl, setSharedSocialUrl] = useState('');
+
+  // Project auto-save & history
+  const [projectId, setProjectId] = useState<string>(() => createProjectId());
+  const [projectTitle, setProjectTitle] = useState<string>('');
+  const [projectsList, setProjectsList] = useState<SavedProjectSummary[]>([]);
+  const [isProjectsModalOpen, setIsProjectsModalOpen] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const isRestoringRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const saveNowRef = useRef<() => Promise<void>>(async () => {});
 
   const [videoSource, setVideoSource] = useState<VideoSource | null>(null);
   const [isLoadingSample, setIsLoadingSample] = useState(false);
@@ -68,6 +124,12 @@ export default function App() {
   );
   const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
 
+  const [textLayers, setTextLayers] = useState<TextLayer[]>([]);
+  const selectedTextId =
+    selectedLayer && typeof selectedLayer === 'object' && selectedLayer.kind === 'text'
+      ? selectedLayer.id
+      : null;
+
   const [originalAudio, setOriginalAudio] = useState<OriginalAudioConfig>(INITIAL_ORIGINAL_AUDIO);
   const [audioTracks, setAudioTracks] = useState<ExtraAudioTrack[]>([]);
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
@@ -83,6 +145,10 @@ export default function App() {
   const [loopPreview, setLoopPreview] = useState(true);
   const [playbackRate, setPlaybackRate] = useState(1);
 
+  const [isAnalyzingTrack, setIsAnalyzingTrack] = useState(false);
+  const [autoTrackProgress, setAutoTrackProgress] = useState(0);
+  const autoTrackAbortRef = useRef<AbortController | null>(null);
+
   const [defaultsSavedNotice, setDefaultsSavedNotice] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -94,7 +160,18 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatus, setExportStatus] = useState('');
+  const [exportResult, setExportResult] = useState<ExportCompleteResult | null>(null);
+  const [isSharingExport, setIsSharingExport] = useState(false);
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  // Undo / Redo history stack for transform, logo, and text layers
+  const undoStackRef = useRef<EditorSnapshot[]>([]);
+  const redoStackRef = useRef<EditorSnapshot[]>([]);
+  const lastHistoryPushRef = useRef<number>(0);
+  const [historyMeta, setHistoryMeta] = useState<{ canUndo: boolean; canRedo: boolean }>({
+    canUndo: false,
+    canRedo: false,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -103,6 +180,38 @@ export default function App() {
   const videoSourceConnectedRef = useRef(false);
   const activeTrackNodesRef = useRef<Map<string, { src: AudioBufferSourceNode; gain: GainNode }>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
+
+  const syncHistoryMeta = useCallback(() => {
+    setHistoryMeta({
+      canUndo: undoStackRef.current.length > 0,
+      canRedo: redoStackRef.current.length > 0,
+    });
+  }, []);
+
+  const recordHistorySnapshot = useCallback(
+    (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastHistoryPushRef.current < 450) return;
+      lastHistoryPushRef.current = now;
+      undoStackRef.current.push({
+        transform: structuredClone(transform),
+        logo: { ...logo },
+        textLayers: textLayers.map((t) => ({ ...t })),
+      });
+      if (undoStackRef.current.length > 35) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      syncHistoryMeta();
+    },
+    [transform, logo, textLayers, syncHistoryMeta],
+  );
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    syncHistoryMeta();
+  }, [syncHistoryMeta]);
 
   const showToast = useCallback((kind: ToastMessage['kind'], text: string) => {
     setToast({ kind, text });
@@ -121,14 +230,137 @@ export default function App() {
     img.src = logo.dataUrl;
   }, [logo.dataUrl]);
 
+  // Load recent saved projects on app launch; show Projects modal if any exist
+  useEffect(() => {
+    let alive = true;
+    listSavedProjects().then((items) => {
+      if (!alive) return;
+      setProjectsList(items);
+      if (items.length > 0 && !window.__CORTERAPIDO_SHARED_URL__) {
+        setIsProjectsModalOpen(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   useEffect(() => {
     void configureAndroidSystemBars();
     return listenForSharedLink((sharedUrl) => {
+      setIsProjectsModalOpen(false);
       setSharedSocialUrl(sharedUrl);
       setIsSocialModalOpen(true);
       showToast('info', 'Enlace recibido desde Android. Pulsa «Extraer y editar».');
     });
   }, [showToast]);
+
+  // In-app Android auto-updater state (checks GitHub Releases automatically on launch)
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [appInfo, setAppInfo] = useState<InstalledAppInfo | null>(null);
+  const [latestRelease, setLatestRelease] = useState<RemoteReleaseInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateReceivedBytes, setUpdateReceivedBytes] = useState(0);
+  const [updateTotalBytes, setUpdateTotalBytes] = useState(0);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadedApkPath, setDownloadedApkPath] = useState<string | null>(null);
+  const [autoDownloadUpdates, setAutoDownloadUpdates] = useState<boolean>(() => getAutoDownloadPref());
+
+  const runApkDownload = useCallback(
+    async (release: RemoteReleaseInfo, silent = false) => {
+      setUpdateStatus('downloading');
+      setUpdateProgress(0);
+      setUpdateReceivedBytes(0);
+      setUpdateTotalBytes(release.sizeBytes || 0);
+      setUpdateError(null);
+      try {
+        const res = await downloadUpdateApk(release, (p, recv, total) => {
+          setUpdateProgress(p);
+          setUpdateReceivedBytes(recv);
+          if (total > 0) setUpdateTotalBytes(total);
+        });
+        setDownloadedApkPath(res.path);
+        setUpdateStatus('ready');
+        showToast('success', `Actualización v${release.versionName} lista para instalar.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al descargar la actualización.';
+        setUpdateError(msg);
+        setUpdateStatus('available');
+        if (!silent) showToast('error', msg);
+      }
+    },
+    [showToast],
+  );
+
+  const checkForUpdates = useCallback(
+    async (silent = false) => {
+      setUpdateStatus('checking');
+      setUpdateError(null);
+      try {
+        const info = await getInstalledAppInfo();
+        setAppInfo(info);
+        const remote = await fetchLatestRelease(info.repo);
+        setLatestRelease(remote);
+        const hasNewer = remote.versionCode > info.versionCode;
+        if (hasNewer) {
+          if (info.isNative && getAutoDownloadPref()) {
+            void runApkDownload(remote, silent);
+          } else {
+            setUpdateStatus('available');
+            if (!silent) {
+              showToast('info', `Nueva versión v${remote.versionName} disponible.`);
+            }
+          }
+        } else {
+          setUpdateStatus('up-to-date');
+          if (!silent) showToast('success', 'Ya tienes la última versión.');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo comprobar actualizaciones.';
+        setUpdateError(msg);
+        setUpdateStatus('error');
+        if (!silent) showToast('error', msg);
+      }
+    },
+    [runApkDownload, showToast],
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!downloadedApkPath) return;
+    try {
+      const res = await installDownloadedApk(downloadedApkPath);
+      if (res.needsPermission) {
+        setUpdateStatus('needs-permission');
+        showToast('info', 'Permite instalar desde esta fuente y vuelve a pulsar Instalar.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo abrir el instalador.';
+      setUpdateError(msg);
+      showToast('error', msg);
+    }
+  }, [downloadedApkPath, showToast]);
+
+  // Automatically check on launch inside Android APK (delayed slightly so startup stays instant)
+  const startupUpdateCheckedRef = useRef(false);
+  useEffect(() => {
+    if (startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+    let active = true;
+    let timerId: number | null = null;
+    getInstalledAppInfo().then((info) => {
+      if (!active) return;
+      setAppInfo(info);
+      if (!info.isNative) return;
+      timerId = window.setTimeout(() => {
+        if (active) void checkForUpdates(true);
+      }, 2400);
+    });
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [checkForUpdates]);
 
   const prevVideoUrlRef = useRef<string | null>(null);
   useEffect(() => {
@@ -138,6 +370,15 @@ export default function App() {
     }
     prevVideoUrlRef.current = videoSource?.url || null;
   }, [videoSource?.url]);
+
+  const prevExportPreviewRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevExportPreviewRef.current;
+    if (prev && prev !== exportResult?.previewUrl && prev.startsWith('blob:')) {
+      URL.revokeObjectURL(prev);
+    }
+    prevExportPreviewRef.current = exportResult?.previewUrl || null;
+  }, [exportResult?.previewUrl]);
 
   const ensureAudioContext = useCallback(() => {
     if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -368,7 +609,18 @@ export default function App() {
         flipV: false,
         rotation: 0,
         crop: { top: 0, bottom: 0, left: 0, right: 0 },
+        autoTrack: INITIAL_AUTO_TRACK,
+        playbackSpeed: 1,
+        filterPreset: 'original',
+        adjustments: { brightness: 100, contrast: 100, saturation: 100 },
       }));
+      setPlaybackRate(1);
+
+      const nextProjectId = createProjectId();
+      setProjectId(nextProjectId);
+      setProjectTitle(meta.name.replace(/\.[^/.]+$/, ''));
+      setTextLayers([]);
+      clearHistory();
 
       setLogo((prev) => ({ ...prev, endSec: duration }));
       setOriginalAudio(INITIAL_ORIGINAL_AUDIO);
@@ -391,6 +643,7 @@ export default function App() {
         peaks: [],
         thumbnails: [],
         fileSizeBytes: meta.fileSizeBytes,
+        blob: meta.file || null,
       });
 
       setCurrentTime(0);
@@ -401,6 +654,7 @@ export default function App() {
 
       if (videoRef.current) {
         videoRef.current.src = url;
+        videoRef.current.playbackRate = 1;
         videoRef.current.load();
       }
 
@@ -426,7 +680,7 @@ export default function App() {
         }
       });
     },
-    [stopAllExtraAudio],
+    [stopAllExtraAudio, clearHistory],
   );
 
   const handleUploadVideoFile = useCallback(
@@ -751,6 +1005,7 @@ export default function App() {
           clamped,
           videoSource.duration,
           useLogo,
+          textLayers,
         );
         if (dataUrl) {
           setCover((prev) => ({
@@ -776,7 +1031,7 @@ export default function App() {
         video.currentTime = clamped;
       }
     },
-    [videoSource, cover.includeLogo, logoImage, transform, logo, showToast],
+    [videoSource, cover.includeLogo, logoImage, transform, logo, textLayers, showToast],
   );
 
   const handleDownloadCover = useCallback(() => {
@@ -827,11 +1082,14 @@ export default function App() {
 
   const handleResetProject = useCallback(() => {
     stopAllExtraAudio();
+    autoTrackAbortRef.current?.abort();
     if (videoRef.current) {
       videoRef.current.pause();
       videoRef.current.removeAttribute('src');
       videoRef.current.load();
     }
+    setProjectId(createProjectId());
+    setProjectTitle('');
     setVideoSource(null);
     setCurrentTime(0);
     setTrimStart(0);
@@ -839,10 +1097,456 @@ export default function App() {
     setIsPlaying(false);
     setAudioTracks([]);
     setSelectedAudioId(null);
+    setTextLayers([]);
     setCover(INITIAL_COVER_CONFIG);
     setOriginalAudio(INITIAL_ORIGINAL_AUDIO);
+    setTransform((prev) => ({
+      ...prev,
+      panX: 0,
+      panY: 0,
+      zoom: 1,
+      rotation: 0,
+      flipH: false,
+      flipV: false,
+      crop: { top: 0, bottom: 0, left: 0, right: 0 },
+      filterPreset: 'original',
+      playbackSpeed: 1,
+      autoTrack: INITIAL_AUTO_TRACK,
+      adjustments: { brightness: 100, contrast: 100, saturation: 100 },
+    }));
+    setPlaybackRate(1);
+    setAutoSaveState('idle');
+    clearHistory();
     showToast('info', 'Espacio limpio. Tus valores predeterminados se mantienen activos.');
-  }, [stopAllExtraAudio, showToast]);
+  }, [stopAllExtraAudio, clearHistory, showToast]);
+
+  // History-aware setters for transform, logo, and text layers
+  const updateTransformWithHistory = useCallback(
+    (patch: Partial<VideoTransform>) => {
+      recordHistorySnapshot(false);
+      if (typeof patch.playbackSpeed === 'number') {
+        setPlaybackRate(patch.playbackSpeed);
+      }
+      setTransform((prev) => ({ ...prev, ...patch }));
+    },
+    [recordHistorySnapshot],
+  );
+
+  const updateLogoWithHistory = useCallback(
+    (patch: Partial<LogoConfig>) => {
+      recordHistorySnapshot(false);
+      setLogo((prev) => ({ ...prev, ...patch }));
+    },
+    [recordHistorySnapshot],
+  );
+
+  const handleAddText = useCallback(
+    (presetStyle?: Partial<TextLayer>) => {
+      recordHistorySnapshot(true);
+      const offsetY = Math.min(0.82, 0.22 + (textLayers.length % 4) * 0.14);
+      const newLayer = createDefaultTextLayer({
+        y: offsetY,
+        endSec: videoSource?.duration || 0,
+        ...presetStyle,
+      });
+      setTextLayers((prev) => [...prev, newLayer]);
+      setSelectedLayer({ kind: 'text', id: newLayer.id });
+      setActiveTab('text');
+      setMobileSheetOpen(true);
+    },
+    [recordHistorySnapshot, textLayers.length, videoSource?.duration],
+  );
+
+  const handleUpdateText = useCallback(
+    (id: string, patch: Partial<TextLayer>) => {
+      recordHistorySnapshot(false);
+      setTextLayers((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    },
+    [recordHistorySnapshot],
+  );
+
+  const handleDuplicateText = useCallback(
+    (id: string) => {
+      recordHistorySnapshot(true);
+      setTextLayers((prev) => {
+        const src = prev.find((t) => t.id === id);
+        if (!src) return prev;
+        const copy: TextLayer = {
+          ...src,
+          id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          x: Math.min(0.9, src.x + 0.04),
+          y: Math.min(0.9, src.y + 0.06),
+        };
+        setSelectedLayer({ kind: 'text', id: copy.id });
+        return [...prev, copy];
+      });
+    },
+    [recordHistorySnapshot],
+  );
+
+  const handleRemoveText = useCallback(
+    (id: string) => {
+      recordHistorySnapshot(true);
+      setTextLayers((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        if (selectedTextId === id) {
+          setSelectedLayer(next[0] ? { kind: 'text', id: next[0].id } : 'video');
+        }
+        return next;
+      });
+    },
+    [recordHistorySnapshot, selectedTextId],
+  );
+
+  const handleUndo = useCallback(() => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current.push({
+      transform: structuredClone(transform),
+      logo: { ...logo },
+      textLayers: textLayers.map((t) => ({ ...t })),
+    });
+    setTransform(prev.transform);
+    setPlaybackRate(prev.transform.playbackSpeed || 1);
+    setLogo(prev.logo);
+    setTextLayers(prev.textLayers);
+    syncHistoryMeta();
+  }, [transform, logo, textLayers, syncHistoryMeta]);
+
+  const handleRedo = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push({
+      transform: structuredClone(transform),
+      logo: { ...logo },
+      textLayers: textLayers.map((t) => ({ ...t })),
+    });
+    setTransform(next.transform);
+    setPlaybackRate(next.transform.playbackSpeed || 1);
+    setLogo(next.logo);
+    setTextLayers(next.textLayers);
+    syncHistoryMeta();
+  }, [transform, logo, textLayers, syncHistoryMeta]);
+
+  // Smart Auto-Tracking handlers
+  const handleAnalyzeAutoTrack = useCallback(
+    async (sensitivity: AutoTrackSensitivity = transform.autoTrack?.sensitivity || 'balanced') => {
+      if (!videoSource) return;
+      autoTrackAbortRef.current?.abort();
+      const controller = new AbortController();
+      autoTrackAbortRef.current = controller;
+      setIsAnalyzingTrack(true);
+      setAutoTrackProgress(0);
+      try {
+        const keyframes = await analyzeVideoAutoTrack(
+          videoSource.url,
+          videoSource.duration,
+          sensitivity,
+          (p) => setAutoTrackProgress(p),
+          controller.signal,
+        );
+        recordHistorySnapshot(true);
+        setTransform((prev) => ({
+          ...prev,
+          autoFrameMode: 'cover',
+          panX: 0,
+          panY: 0,
+          autoTrack: {
+            enabled: true,
+            sensitivity,
+            keyframes,
+            analyzedAt: Date.now(),
+          },
+        }));
+        showToast('success', `Auto-seguimiento activo (${keyframes.length} puntos analizados).`);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          showToast('info', 'Análisis de seguimiento cancelado.');
+        } else {
+          showToast('error', err instanceof Error ? err.message : 'No se pudo analizar el video.');
+        }
+      } finally {
+        setIsAnalyzingTrack(false);
+        setAutoTrackProgress(0);
+        autoTrackAbortRef.current = null;
+      }
+    },
+    [videoSource, transform.autoTrack?.sensitivity, recordHistorySnapshot, showToast],
+  );
+
+  const handleToggleAutoTrack = useCallback(
+    (enabled: boolean) => {
+      const existing = transform.autoTrack || INITIAL_AUTO_TRACK;
+      if (enabled && existing.keyframes.length === 0 && videoSource) {
+        void handleAnalyzeAutoTrack(existing.sensitivity);
+        return;
+      }
+      recordHistorySnapshot(true);
+      setTransform((prev) => ({
+        ...prev,
+        autoFrameMode: enabled ? 'cover' : prev.autoFrameMode,
+        autoTrack: {
+          ...(prev.autoTrack || INITIAL_AUTO_TRACK),
+          enabled,
+        },
+      }));
+      showToast('info', enabled ? 'Auto-seguimiento activado.' : 'Auto-seguimiento desactivado.');
+    },
+    [transform.autoTrack, videoSource, handleAnalyzeAutoTrack, recordHistorySnapshot, showToast],
+  );
+
+  // Continuous IndexedDB auto-save
+  const persistCurrentProject = useCallback(async () => {
+    if (!videoSource || isRestoringRef.current) return;
+    setAutoSaveState('saving');
+    try {
+      const storedAudio = audioTracks.map((t) => serializeAudioTrack(t));
+      const thumb = cover.dataUrl || videoSource.thumbnails[0] || null;
+      const ok = await saveProjectRecord({
+        id: projectId,
+        title: projectTitle || videoSource.name.replace(/\.[^/.]+$/, ''),
+        updatedAt: Date.now(),
+        thumbnailDataUrl: thumb,
+        video: {
+          id: videoSource.id,
+          name: videoSource.name,
+          sourceType: videoSource.sourceType,
+          platform: videoSource.platform,
+          author: videoSource.author,
+          duration: videoSource.duration,
+          width: videoSource.width,
+          height: videoSource.height,
+          hasAudio: videoSource.hasAudio,
+          peaks: videoSource.peaks,
+          thumbnails: videoSource.thumbnails,
+          fileSizeBytes: videoSource.fileSizeBytes,
+          blob: videoSource.blob || null,
+          remoteUrl: videoSource.sourceType === 'social' ? videoSource.url : undefined,
+        },
+        transform,
+        logo,
+        textLayers,
+        originalAudio,
+        audioTracks: storedAudio,
+        cover,
+        trimStart,
+        trimEnd,
+        exportOptions,
+      });
+      setAutoSaveState(ok ? 'saved' : 'idle');
+      if (ok) {
+        const list = await listSavedProjects();
+        setProjectsList(list);
+      }
+    } catch {
+      setAutoSaveState('idle');
+    }
+  }, [
+    videoSource,
+    projectId,
+    projectTitle,
+    transform,
+    logo,
+    textLayers,
+    originalAudio,
+    audioTracks,
+    cover,
+    trimStart,
+    trimEnd,
+    exportOptions,
+  ]);
+
+  useEffect(() => {
+    saveNowRef.current = persistCurrentProject;
+  }, [persistCurrentProject]);
+
+  useEffect(() => {
+    if (!videoSource || isRestoringRef.current) return;
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void persistCurrentProject();
+    }, 1400);
+    return () => {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [
+    videoSource,
+    transform,
+    logo,
+    textLayers,
+    originalAudio,
+    audioTracks,
+    cover,
+    trimStart,
+    trimEnd,
+    exportOptions,
+    persistCurrentProject,
+  ]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === 'hidden') {
+        void saveNowRef.current();
+      }
+    };
+    const onPageHide = () => {
+      void saveNowRef.current();
+    };
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', flush);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  const handleOpenProject = useCallback(
+    async (id: string) => {
+      const record = await loadProjectRecord(id);
+      if (!record) {
+        showToast('error', 'No se pudo abrir este proyecto.');
+        return;
+      }
+      stopAllExtraAudio();
+      isRestoringRef.current = true;
+      try {
+        let nextVideo: VideoSource | null = null;
+        if (record.video) {
+          const url = record.video.blob
+            ? URL.createObjectURL(record.video.blob)
+            : record.video.remoteUrl || '';
+          if (!url) {
+            showToast('error', 'El archivo de video original no está disponible localmente.');
+            return;
+          }
+          nextVideo = {
+            id: record.video.id,
+            name: record.video.name,
+            url,
+            sourceType: record.video.sourceType,
+            platform: record.video.platform,
+            author: record.video.author,
+            duration: record.video.duration,
+            width: record.video.width,
+            height: record.video.height,
+            hasAudio: record.video.hasAudio,
+            peaks: record.video.peaks || [],
+            thumbnails: record.video.thumbnails || [],
+            fileSizeBytes: record.video.fileSizeBytes,
+            blob: record.video.blob || null,
+          };
+        }
+
+        const restoredTracks: ExtraAudioTrack[] = [];
+        for (const t of record.audioTracks || []) {
+          try {
+            const ab = await t.wavBlob.arrayBuffer();
+            const { buffer, peaks } = await decodeAudioFromArrayBuffer(ab);
+            restoredTracks.push({
+              id: t.id,
+              name: t.name,
+              sourceType: t.sourceType,
+              objectUrl: URL.createObjectURL(t.wavBlob),
+              duration: buffer.duration,
+              buffer,
+              peaks: t.peaks?.length ? t.peaks : peaks,
+              volume: t.volume,
+              muted: t.muted,
+              loop: t.loop,
+              offsetSec: t.offsetSec,
+              trimStartSec: t.trimStartSec,
+              trimEndSec: t.trimEndSec,
+              fadeInSec: t.fadeInSec,
+              fadeOutSec: t.fadeOutSec,
+            });
+          } catch {
+            // Skip unreadable track
+          }
+        }
+
+        const mergedTransform: VideoTransform = {
+          ...INITIAL_VIDEO_TRANSFORM,
+          ...record.transform,
+          crop: { ...INITIAL_VIDEO_TRANSFORM.crop, ...(record.transform?.crop || {}) },
+          adjustments: { ...INITIAL_VIDEO_TRANSFORM.adjustments, ...(record.transform?.adjustments || {}) },
+          autoTrack: { ...INITIAL_AUTO_TRACK, ...(record.transform?.autoTrack || {}) },
+        };
+
+        setProjectId(record.id);
+        setProjectTitle(record.title);
+        setVideoSource(nextVideo);
+        setTransform(mergedTransform);
+        setPlaybackRate(mergedTransform.playbackSpeed || 1);
+        setLogo(record.logo || preferencesToLogoConfig(initialDefaultsRef.current));
+        setTextLayers(record.textLayers || []);
+        setOriginalAudio(record.originalAudio || INITIAL_ORIGINAL_AUDIO);
+        setAudioTracks(restoredTracks);
+        setSelectedAudioId(restoredTracks[0]?.id || null);
+        setCover(record.cover || INITIAL_COVER_CONFIG);
+        setTrimStart(record.trimStart || 0);
+        setTrimEnd(record.trimEnd || nextVideo?.duration || 0);
+        setCurrentTime(record.trimStart || 0);
+        setExportOptions(record.exportOptions || { resolution: '1080p', fps: 30, bitrateMbps: 8 });
+        setSelectedLayer('video');
+        clearHistory();
+        setAutoSaveState('saved');
+
+        if (videoRef.current && nextVideo) {
+          videoRef.current.src = nextVideo.url;
+          videoRef.current.playbackRate = mergedTransform.playbackSpeed || 1;
+          videoRef.current.load();
+          if (nextVideo.blob) {
+            const vidId = nextVideo.id;
+            nextVideo.blob
+              .arrayBuffer()
+              .then(decodeAudioFromArrayBuffer)
+              .then((decoded) => {
+                setVideoSource((curr) =>
+                  curr && curr.id === vidId
+                    ? { ...curr, audioBuffer: decoded.buffer, peaks: decoded.peaks }
+                    : curr,
+                );
+              })
+              .catch(() => {});
+          }
+        }
+        showToast('success', `Proyecto «${record.title}» restaurado.`);
+      } finally {
+        window.setTimeout(() => {
+          isRestoringRef.current = false;
+        }, 300);
+      }
+    },
+    [stopAllExtraAudio, clearHistory, showToast],
+  );
+
+  const handleRenameProject = useCallback(async (id: string, title: string) => {
+    const ok = await renameProjectRecord(id, title);
+    if (ok) {
+      if (id === projectId) setProjectTitle(title);
+      setProjectsList(await listSavedProjects());
+    }
+  }, [projectId]);
+
+  const handleDuplicateProject = useCallback(async (id: string) => {
+    const copy = await duplicateProjectRecord(id);
+    if (copy) {
+      setProjectsList(await listSavedProjects());
+      showToast('success', 'Proyecto duplicado.');
+    }
+  }, [showToast]);
+
+  const handleDeleteProject = useCallback(async (id: string) => {
+    const ok = await deleteProjectRecord(id);
+    if (ok) {
+      const next = await listSavedProjects();
+      setProjectsList(next);
+      if (id === projectId) {
+        setProjectId(createProjectId());
+      }
+      showToast('info', 'Proyecto eliminado.');
+    }
+  }, [projectId, showToast]);
 
   const handleStartExport = useCallback(async () => {
     if (!videoSource) return;
@@ -868,6 +1572,7 @@ export default function App() {
         transform,
         logo,
         logoImage,
+        textLayers,
         originalAudio,
         audioTracks,
         cover,
@@ -880,8 +1585,25 @@ export default function App() {
       });
       const baseName = videoSource.name.replace(/\.[^/.]+$/, '');
       const aspectTag = transform.aspectRatio.replace(':', 'x');
-      triggerBlobDownload(result.blob, `${baseName}_${aspectTag}.${result.extension}`);
-      showToast('success', `Video exportado correctamente (${result.extension.toUpperCase()}).`);
+      const filename = `${baseName}_${aspectTag}.${result.extension}`;
+
+      setExportStatus('Guardando en galería…');
+      const galleryOutcome = await saveExportToGalleryAuto(result.blob, filename);
+      const previewUrl = URL.createObjectURL(result.blob);
+      const speed = Math.max(0.5, Math.min(2, transform.playbackSpeed || 1));
+
+      setExportResult({
+        blob: result.blob,
+        filename,
+        extension: result.extension,
+        mimeType: result.mimeType,
+        durationSec: Math.max(0.1, (trimEnd - trimStart) / speed),
+        resolution: exportOptions.resolution,
+        savedToGallery: galleryOutcome.savedToGallery,
+        galleryMessage: galleryOutcome.message,
+        previewUrl,
+      });
+      showToast('success', galleryOutcome.message);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         showToast('info', 'Exportación cancelada.');
@@ -899,6 +1621,7 @@ export default function App() {
     transform,
     logo,
     logoImage,
+    textLayers,
     originalAudio,
     audioTracks,
     cover,
@@ -907,9 +1630,33 @@ export default function App() {
     showToast,
   ]);
 
+  const handleShareExportResult = useCallback(async () => {
+    if (!exportResult) return;
+    setIsSharingExport(true);
+    try {
+      await shareExportedBlob(exportResult.blob, exportResult.filename);
+    } finally {
+      setIsSharingExport(false);
+    }
+  }, [exportResult]);
+
+  const handleSaveExportAgain = useCallback(async () => {
+    if (!exportResult) return;
+    const outcome = await saveExportToGalleryAuto(exportResult.blob, exportResult.filename);
+    showToast('success', outcome.message);
+  }, [exportResult, showToast]);
+
   const handleExportFrame = useCallback(() => {
     if (!videoSource) return;
-    const blob = exportFrameAsPng(videoRef.current, logoImage, transform, logo, currentTime, videoSource.duration);
+    const blob = exportFrameAsPng(
+      videoRef.current,
+      logoImage,
+      transform,
+      logo,
+      currentTime,
+      videoSource.duration,
+      textLayers,
+    );
     if (!blob) {
       showToast('error', 'No se pudo capturar el fotograma.');
       return;
@@ -917,14 +1664,28 @@ export default function App() {
     const baseName = videoSource.name.replace(/\.[^/.]+$/, '');
     triggerBlobDownload(blob, `${baseName}_fotograma.png`);
     showToast('success', 'Fotograma PNG guardado.');
-  }, [videoSource, logoImage, transform, logo, currentTime, showToast]);
+  }, [videoSource, logoImage, transform, logo, currentTime, textLayers, showToast]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      if (!videoSource || isSocialModalOpen) return;
+      if (isSocialModalOpen || isProjectsModalOpen || exportResult) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (!videoSource) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -936,12 +1697,28 @@ export default function App() {
       } else if (e.key === 'm' || e.key === 'M') {
         setOriginalAudio((prev) => ({ ...prev, muted: !prev.muted }));
       } else if (e.key === 'h' || e.key === 'H') {
-        setTransform((prev) => ({ ...prev, flipH: !prev.flipH }));
+        updateTransformWithHistory({ flipH: !transform.flipH });
+      } else if (e.key === 't' || e.key === 'T') {
+        handleAddText();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [videoSource, isSocialModalOpen, handleTogglePlay, currentTime, trimStart, trimEnd]);
+  }, [
+    videoSource,
+    isSocialModalOpen,
+    isProjectsModalOpen,
+    exportResult,
+    handleTogglePlay,
+    handleUndo,
+    handleRedo,
+    handleAddText,
+    updateTransformWithHistory,
+    transform.flipH,
+    currentTime,
+    trimStart,
+    trimEnd,
+  ]);
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-[#0B0C0F] text-[#F1F3F5] overflow-hidden">
@@ -961,8 +1738,33 @@ export default function App() {
 
       <TopBar
         hasVideo={Boolean(videoSource)}
-        videoName={videoSource?.name || ''}
+        videoName={projectTitle || videoSource?.name || ''}
         aspectRatio={transform.aspectRatio}
+        projectCount={projectsList.length}
+        autoSaveState={autoSaveState}
+        canUndo={historyMeta.canUndo}
+        canRedo={historyMeta.canRedo}
+        updateState={
+          updateStatus === 'downloading'
+            ? 'downloading'
+            : updateStatus === 'ready' || updateStatus === 'needs-permission'
+              ? 'ready'
+              : updateStatus === 'available'
+                ? 'available'
+                : 'none'
+        }
+        onOpenUpdates={() => {
+          setIsUpdateModalOpen(true);
+          if (updateStatus === 'idle') {
+            void checkForUpdates(true);
+          }
+        }}
+        onOpenProjects={() => {
+          listSavedProjects().then(setProjectsList);
+          setIsProjectsModalOpen(true);
+        }}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onOpenUpload={() => fileInputRef.current?.click()}
         onOpenSocialImport={() => setIsSocialModalOpen(true)}
         onResetProject={handleResetProject}
@@ -972,6 +1774,33 @@ export default function App() {
         }}
         isExporting={isExporting}
       />
+
+      {/* Non-intrusive ready-to-install banner inside Android APK */}
+      {(updateStatus === 'ready' || updateStatus === 'needs-permission') &&
+        latestRelease &&
+        !isUpdateModalOpen && (
+          <div className="shrink-0 px-3 sm:px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-emerald-200 truncate">
+              Actualización v{latestRelease.versionName} descargada y lista
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleInstallUpdate}
+                className="px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                Instalar
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsUpdateModalOpen(true)}
+                className="text-xs text-emerald-200/80 hover:text-white cursor-pointer whitespace-nowrap"
+              >
+                Ver
+              </button>
+            </div>
+          </div>
+        )}
 
       {toast && (
         <div
@@ -1010,12 +1839,14 @@ export default function App() {
             isLoadingSample={isLoadingSample}
             transform={transform}
             logo={logo}
+            textLayers={textLayers}
             currentTime={currentTime}
             duration={videoSource?.duration || 0}
             selectedLayer={selectedLayer}
             onSelectLayer={setSelectedLayer}
-            onTransformChange={(patch) => setTransform((prev) => ({ ...prev, ...patch }))}
-            onLogoChange={(patch) => setLogo((prev) => ({ ...prev, ...patch }))}
+            onTransformChange={updateTransformWithHistory}
+            onLogoChange={updateLogoWithHistory}
+            onUpdateText={handleUpdateText}
             onUploadFile={handleUploadVideoFile}
             onOpenUpload={() => fileInputRef.current?.click()}
             onOpenSocialImport={() => setIsSocialModalOpen(true)}
@@ -1042,7 +1873,10 @@ export default function App() {
             onSeek={handleSeek}
             onTogglePlay={handleTogglePlay}
             onToggleLoop={() => setLoopPreview((v) => !v)}
-            onPlaybackRateChange={setPlaybackRate}
+            onPlaybackRateChange={(spd) => {
+              setPlaybackRate(spd);
+              setTransform((prev) => ({ ...prev, playbackSpeed: spd }));
+            }}
             onTrimChange={(s, e) => {
               setTrimStart(s);
               setTrimEnd(e);
@@ -1071,12 +1905,17 @@ export default function App() {
           trimEnd={trimEnd}
           thumbnails={videoSource?.thumbnails || []}
           transform={transform}
-          onTransformChange={(patch) => setTransform((prev) => ({ ...prev, ...patch }))}
-          onCropChange={(patch) => setTransform((prev) => ({ ...prev, crop: { ...prev.crop, ...patch } }))}
-          onAdjustmentsChange={(patch) =>
-            setTransform((prev) => ({ ...prev, adjustments: { ...prev.adjustments, ...patch } }))
-          }
-          onResetTransform={() =>
+          onTransformChange={updateTransformWithHistory}
+          onCropChange={(patch) => {
+            recordHistorySnapshot(false);
+            setTransform((prev) => ({ ...prev, crop: { ...prev.crop, ...patch } }));
+          }}
+          onAdjustmentsChange={(patch) => {
+            recordHistorySnapshot(false);
+            setTransform((prev) => ({ ...prev, adjustments: { ...prev.adjustments, ...patch } }));
+          }}
+          onResetTransform={() => {
+            recordHistorySnapshot(true);
             setTransform((prev) => ({
               ...prev,
               zoom: 1,
@@ -1086,10 +1925,10 @@ export default function App() {
               flipH: false,
               flipV: false,
               crop: { top: 0, bottom: 0, left: 0, right: 0 },
-            }))
-          }
+            }));
+          }}
           logo={logo}
-          onLogoChange={(patch) => setLogo((prev) => ({ ...prev, ...patch }))}
+          onLogoChange={updateLogoWithHistory}
           onUploadLogo={handleUploadLogo}
           onRestoreFactoryLogo={handleRestoreFactoryLogo}
           originalAudio={originalAudio}
@@ -1124,6 +1963,18 @@ export default function App() {
           onStartExport={handleStartExport}
           onCancelExport={() => exportAbortRef.current?.abort()}
           onExportFrame={handleExportFrame}
+          textLayers={textLayers}
+          selectedTextId={selectedTextId}
+          onSelectText={(id) => setSelectedLayer(id ? { kind: 'text', id } : 'video')}
+          onAddText={handleAddText}
+          onUpdateText={handleUpdateText}
+          onDuplicateText={handleDuplicateText}
+          onRemoveText={handleRemoveText}
+          isAnalyzingTrack={isAnalyzingTrack}
+          autoTrackProgress={autoTrackProgress}
+          onAnalyzeAutoTrack={handleAnalyzeAutoTrack}
+          onCancelAutoTrack={() => autoTrackAbortRef.current?.abort()}
+          onToggleAutoTrack={handleToggleAutoTrack}
         />
       </div>
 
@@ -1136,6 +1987,51 @@ export default function App() {
         }}
         onExtracted={handleSocialExtracted}
         onFallbackUpload={() => fileInputRef.current?.click()}
+      />
+
+      <ProjectsModal
+        isOpen={isProjectsModalOpen}
+        projects={projectsList}
+        activeProjectId={videoSource ? projectId : null}
+        onClose={() => setIsProjectsModalOpen(false)}
+        onNewProject={handleResetProject}
+        onOpenProject={handleOpenProject}
+        onRenameProject={handleRenameProject}
+        onDuplicateProject={handleDuplicateProject}
+        onDeleteProject={handleDeleteProject}
+      />
+
+      <ExportCompleteModal
+        result={exportResult}
+        isSharing={isSharingExport}
+        onShare={handleShareExportResult}
+        onSaveAgain={handleSaveExportAgain}
+        onClose={() => setExportResult(null)}
+      />
+
+      <UpdateModal
+        isOpen={isUpdateModalOpen}
+        appInfo={appInfo}
+        release={latestRelease}
+        status={updateStatus}
+        progress={updateProgress}
+        receivedBytes={updateReceivedBytes}
+        totalBytes={updateTotalBytes}
+        errorMessage={updateError}
+        autoDownload={autoDownloadUpdates}
+        onToggleAutoDownload={(next) => {
+          setAutoDownloadUpdates(next);
+          setAutoDownloadPref(next);
+        }}
+        onCheckNow={() => void checkForUpdates(false)}
+        onDownload={() => {
+          if (latestRelease) void runApkDownload(latestRelease, false);
+        }}
+        onInstall={() => void handleInstallUpdate()}
+        onOpenReleasePage={() => {
+          if (latestRelease?.releaseUrl) void openExternalUrl(latestRelease.releaseUrl);
+        }}
+        onClose={() => setIsUpdateModalOpen(false)}
       />
     </div>
   );

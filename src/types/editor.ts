@@ -2,9 +2,9 @@ export type AspectRatioId = '9:16' | '4:5' | '3:4' | '1:1' | '16:9' | '4:3';
 
 export type AutoFrameMode = 'cover' | 'contain' | 'blur';
 
-export type ActivePanelTab = 'format' | 'video' | 'logo' | 'audio' | 'cover' | 'export';
+export type ActivePanelTab = 'format' | 'video' | 'text' | 'logo' | 'audio' | 'cover' | 'export';
 
-export type SelectedLayer = 'video' | 'logo' | null;
+export type SelectedLayer = 'video' | 'logo' | { kind: 'text'; id: string } | null;
 
 export interface AspectPreset {
   id: AspectRatioId;
@@ -37,6 +37,44 @@ export interface VideoAdjustments {
   saturation: number; // 0..200 (%)
 }
 
+export type ColorFilterPresetId = 'original' | 'cinema' | 'warm' | 'cool' | 'vivid' | 'bw';
+
+export interface ColorFilterPreset {
+  id: ColorFilterPresetId;
+  label: string;
+  adjustments: VideoAdjustments;
+}
+
+export const COLOR_FILTER_PRESETS: ColorFilterPreset[] = [
+  { id: 'original', label: 'Original', adjustments: { brightness: 100, contrast: 100, saturation: 100 } },
+  { id: 'cinema', label: 'Cine', adjustments: { brightness: 96, contrast: 118, saturation: 86 } },
+  { id: 'warm', label: 'Cálido', adjustments: { brightness: 106, contrast: 108, saturation: 118 } },
+  { id: 'cool', label: 'Frío', adjustments: { brightness: 100, contrast: 110, saturation: 88 } },
+  { id: 'vivid', label: 'Vívido', adjustments: { brightness: 104, contrast: 116, saturation: 142 } },
+  { id: 'bw', label: 'B&N', adjustments: { brightness: 102, contrast: 124, saturation: 0 } },
+];
+
+export type AutoTrackSensitivity = 'smooth' | 'balanced' | 'fast';
+
+export interface AutoTrackKeyframe {
+  t: number; // seconds in source video
+  x: number; // 0..1 normalized subject center X
+  y: number; // 0..1 normalized subject center Y
+}
+
+export interface AutoTrackConfig {
+  enabled: boolean;
+  sensitivity: AutoTrackSensitivity;
+  keyframes: AutoTrackKeyframe[];
+  analyzedAt?: number;
+}
+
+export const INITIAL_AUTO_TRACK: AutoTrackConfig = {
+  enabled: false,
+  sensitivity: 'balanced',
+  keyframes: [],
+};
+
 export interface VideoTransform {
   aspectRatio: AspectRatioId;
   autoFrameMode: AutoFrameMode;
@@ -50,6 +88,9 @@ export interface VideoTransform {
   rotation: number; // degrees
   crop: CropRect;
   adjustments: VideoAdjustments;
+  filterPreset?: ColorFilterPresetId;
+  playbackSpeed?: number; // 0.5..2
+  autoTrack?: AutoTrackConfig;
 }
 
 export interface LogoConfig {
@@ -65,6 +106,236 @@ export interface LogoConfig {
   startSec: number;
   endSec: number;
   isDefault: boolean;
+}
+
+export type TextFontId =
+  | 'Plus Jakarta Sans'
+  | 'Montserrat'
+  | 'Poppins'
+  | 'Bebas Neue'
+  | 'Anton'
+  | 'Oswald'
+  | 'Playfair Display'
+  | 'Pacifico'
+  | 'Bangers'
+  | 'IBM Plex Mono';
+
+export interface TextFontOption {
+  id: TextFontId;
+  label: string;
+  category: string;
+  defaultWeight: number;
+}
+
+export const TEXT_FONTS: TextFontOption[] = [
+  { id: 'Montserrat', label: 'Montserrat', category: 'Viral · Reels', defaultWeight: 800 },
+  { id: 'Poppins', label: 'Poppins', category: 'Moderna', defaultWeight: 700 },
+  { id: 'Bebas Neue', label: 'Bebas Neue', category: 'Titular', defaultWeight: 400 },
+  { id: 'Anton', label: 'Anton', category: 'Impacto', defaultWeight: 400 },
+  { id: 'Oswald', label: 'Oswald', category: 'Editorial', defaultWeight: 700 },
+  { id: 'Playfair Display', label: 'Playfair', category: 'Elegante', defaultWeight: 700 },
+  { id: 'Pacifico', label: 'Pacifico', category: 'Script', defaultWeight: 400 },
+  { id: 'Bangers', label: 'Bangers', category: 'Dinámica', defaultWeight: 400 },
+  { id: 'Plus Jakarta Sans', label: 'Jakarta', category: 'Limpia', defaultWeight: 700 },
+  { id: 'IBM Plex Mono', label: 'Plex Mono', category: 'Subtítulo', defaultWeight: 600 },
+];
+
+export type TextAnimationId = 'none' | 'fade' | 'pop' | 'slide-up';
+
+export interface TextLayer {
+  id: string;
+  text: string;
+  fontFamily: TextFontId;
+  fontSize: number; // 18..180 normalized against 1080px reference width
+  fontWeight: number; // 400..900
+  italic: boolean;
+  uppercase: boolean;
+  letterSpacing: number; // -2..16 px
+  lineHeight: number; // 0.9..1.8
+  align: 'left' | 'center' | 'right';
+  color: string;
+  strokeEnabled: boolean;
+  strokeColor: string;
+  strokeWidth: number; // 0..16
+  shadowEnabled: boolean;
+  shadowColor: string;
+  bgEnabled: boolean;
+  bgColor: string;
+  bgOpacity: number; // 0.1..1
+  bgPadding: number; // 4..36
+  bgRadius: number; // 0..40
+  x: number; // 0..1 center X on canvas
+  y: number; // 0..1 center Y on canvas
+  opacity: number; // 0.1..1
+  rotation: number; // degrees
+  fullDuration: boolean;
+  startSec: number;
+  endSec: number;
+  animation: TextAnimationId;
+}
+
+export interface TextStylePreset {
+  id: string;
+  label: string;
+  sample: string;
+  style: Partial<TextLayer>;
+}
+
+export const TEXT_STYLE_PRESETS: TextStylePreset[] = [
+  {
+    id: 'viral-yellow',
+    label: 'Viral Amarillo',
+    sample: 'HOLA',
+    style: {
+      fontFamily: 'Montserrat',
+      fontWeight: 900,
+      fontSize: 74,
+      uppercase: true,
+      color: '#FACC15',
+      strokeEnabled: true,
+      strokeColor: '#000000',
+      strokeWidth: 9,
+      shadowEnabled: true,
+      shadowColor: 'rgba(0,0,0,0.65)',
+      bgEnabled: false,
+      animation: 'pop',
+    },
+  },
+  {
+    id: 'tiktok-box',
+    label: 'Caja TikTok',
+    sample: 'Nuevo',
+    style: {
+      fontFamily: 'Poppins',
+      fontWeight: 700,
+      fontSize: 58,
+      uppercase: false,
+      color: '#0B0C0F',
+      strokeEnabled: false,
+      strokeWidth: 0,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#FFFFFF',
+      bgOpacity: 0.95,
+      bgPadding: 18,
+      bgRadius: 16,
+      animation: 'slide-up',
+    },
+  },
+  {
+    id: 'clean-white',
+    label: 'Clásico',
+    sample: 'Texto',
+    style: {
+      fontFamily: 'Plus Jakarta Sans',
+      fontWeight: 800,
+      fontSize: 64,
+      uppercase: false,
+      color: '#FFFFFF',
+      strokeEnabled: true,
+      strokeColor: '#000000',
+      strokeWidth: 5,
+      shadowEnabled: true,
+      shadowColor: 'rgba(0,0,0,0.7)',
+      bgEnabled: false,
+      animation: 'fade',
+    },
+  },
+  {
+    id: 'impact-red',
+    label: 'Impacto',
+    sample: 'MIRA',
+    style: {
+      fontFamily: 'Anton',
+      fontWeight: 400,
+      fontSize: 82,
+      uppercase: true,
+      color: '#FFFFFF',
+      strokeEnabled: false,
+      strokeWidth: 0,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#EF4444',
+      bgOpacity: 0.95,
+      bgPadding: 16,
+      bgRadius: 10,
+      animation: 'pop',
+    },
+  },
+  {
+    id: 'neon-cyan',
+    label: 'Neón',
+    sample: 'LIVE',
+    style: {
+      fontFamily: 'Bebas Neue',
+      fontWeight: 400,
+      fontSize: 92,
+      uppercase: true,
+      letterSpacing: 3,
+      color: '#67E8F9',
+      strokeEnabled: true,
+      strokeColor: '#083344',
+      strokeWidth: 6,
+      shadowEnabled: true,
+      shadowColor: 'rgba(34,211,238,0.85)',
+      bgEnabled: false,
+      animation: 'fade',
+    },
+  },
+  {
+    id: 'elegant-serif',
+    label: 'Elegante',
+    sample: 'Estilo',
+    style: {
+      fontFamily: 'Playfair Display',
+      fontWeight: 700,
+      italic: true,
+      fontSize: 70,
+      uppercase: false,
+      color: '#FFFBEB',
+      strokeEnabled: false,
+      strokeWidth: 0,
+      shadowEnabled: true,
+      shadowColor: 'rgba(0,0,0,0.75)',
+      bgEnabled: false,
+      animation: 'fade',
+    },
+  },
+];
+
+export function createDefaultTextLayer(overrides?: Partial<TextLayer>): TextLayer {
+  return {
+    id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    text: 'Tu título aquí',
+    fontFamily: 'Montserrat',
+    fontSize: 70,
+    fontWeight: 800,
+    italic: false,
+    uppercase: false,
+    letterSpacing: 0,
+    lineHeight: 1.15,
+    align: 'center',
+    color: '#FFFFFF',
+    strokeEnabled: true,
+    strokeColor: '#000000',
+    strokeWidth: 6,
+    shadowEnabled: true,
+    shadowColor: 'rgba(0,0,0,0.65)',
+    bgEnabled: false,
+    bgColor: '#000000',
+    bgOpacity: 0.72,
+    bgPadding: 16,
+    bgRadius: 14,
+    x: 0.5,
+    y: 0.24,
+    opacity: 1,
+    rotation: 0,
+    fullDuration: true,
+    startSec: 0,
+    endSec: 0,
+    animation: 'pop',
+    ...overrides,
+  };
 }
 
 export interface OriginalAudioConfig {
@@ -85,7 +356,7 @@ export interface ExtraAudioTrack {
   volume: number; // 0..2
   muted: boolean;
   loop: boolean;
-  offsetSec: number; // where it starts on the main timeline (relative to 0)
+  offsetSec: number;
   trimStartSec: number;
   trimEndSec: number;
   fadeInSec: number;
@@ -107,6 +378,7 @@ export interface VideoSource {
   peaks: number[];
   thumbnails: string[];
   fileSizeBytes?: number;
+  blob?: Blob | null;
 }
 
 export interface CoverConfig {
@@ -137,6 +409,31 @@ export interface ExportOptions {
   resolution: '720p' | '1080p';
   fps: 30 | 60;
   bitrateMbps: number;
+}
+
+export interface ExportCompleteResult {
+  blob: Blob;
+  filename: string;
+  extension: string;
+  mimeType: string;
+  durationSec: number;
+  resolution: '720p' | '1080p';
+  savedToGallery: boolean;
+  galleryMessage: string;
+  previewUrl: string;
+}
+
+export interface SavedProjectSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+  aspectRatio: AspectRatioId;
+  durationSec: number;
+  thumbnailDataUrl: string | null;
+  hasVideo: boolean;
+  textCount: number;
+  audioCount: number;
+  sourceType?: 'upload' | 'social' | 'sample';
 }
 
 export interface SocialExtractResponse {
@@ -170,6 +467,9 @@ export const INITIAL_VIDEO_TRANSFORM: VideoTransform = {
   rotation: 0,
   crop: { top: 0, bottom: 0, left: 0, right: 0 },
   adjustments: { brightness: 100, contrast: 100, saturation: 100 },
+  filterPreset: 'original',
+  playbackSpeed: 1,
+  autoTrack: INITIAL_AUTO_TRACK,
 };
 
 export const INITIAL_ORIGINAL_AUDIO: OriginalAudioConfig = {

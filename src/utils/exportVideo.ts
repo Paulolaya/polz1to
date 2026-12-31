@@ -5,6 +5,7 @@ import {
   getPresetById,
   LogoConfig,
   OriginalAudioConfig,
+  TextLayer,
   VideoTransform,
 } from '../types/editor';
 import { renderCompositionFrame } from './canvasRenderer';
@@ -17,6 +18,7 @@ export interface ExportJobParams {
   transform: VideoTransform;
   logo: LogoConfig;
   logoImage: HTMLImageElement | null;
+  textLayers?: TextLayer[];
   originalAudio: OriginalAudioConfig;
   audioTracks: ExtraAudioTrack[];
   cover?: CoverConfig;
@@ -64,6 +66,7 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
     transform,
     logo,
     logoImage,
+    textLayers = [],
     originalAudio,
     audioTracks,
     cover,
@@ -72,9 +75,11 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
     onProgress,
   } = params;
 
+  const speed = Math.max(0.5, Math.min(2, transform.playbackSpeed || 1));
   const clipStart = Math.max(0, trimStart);
   const clipEnd = Math.max(clipStart + 0.1, trimEnd);
   const clipDuration = clipEnd - clipStart;
+  const outputDuration = clipDuration / speed;
   const { width, height } = getExportDimensions(transform, options.resolution);
   const { mimeType, extension } = detectBestRecorderMime();
 
@@ -86,6 +91,7 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
   exportVideo.playsInline = true;
   exportVideo.preload = 'auto';
   exportVideo.muted = false;
+  exportVideo.playbackRate = speed;
 
   await new Promise<void>((resolve, reject) => {
     const onLoaded = () => {
@@ -169,17 +175,18 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
       const trimE = Math.min(track.buffer.duration, track.trimEndSec || track.buffer.duration);
       const playableDur = Math.max(0.05, trimE - trimS);
       const gain = audioCtx.createGain();
-      const relOffset = track.offsetSec - clipStart;
+      const relOffset = (track.offsetSec - clipStart) / speed;
+      src.playbackRate.value = 1;
 
       if (relOffset >= 0) {
-        if (relOffset > clipDuration) continue;
+        if (relOffset > outputDuration) continue;
         if (track.loop) {
           src.loop = true;
           src.loopStart = trimS;
           src.loopEnd = trimE;
           src.start(nowCtx + relOffset, trimS);
         } else {
-          src.start(nowCtx + relOffset, trimS, Math.min(playableDur, clipDuration - relOffset));
+          src.start(nowCtx + relOffset, trimS, Math.min(playableDur, outputDuration - relOffset));
         }
         if (track.fadeInSec > 0) {
           gain.gain.setValueAtTime(0, nowCtx + relOffset);
@@ -188,8 +195,8 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
           gain.gain.setValueAtTime(track.volume, nowCtx + relOffset);
         }
         const endPlayTime = track.loop
-          ? nowCtx + clipDuration
-          : nowCtx + relOffset + Math.min(playableDur, clipDuration - relOffset);
+          ? nowCtx + outputDuration
+          : nowCtx + relOffset + Math.min(playableDur, outputDuration - relOffset);
         if (track.fadeOutSec > 0 && endPlayTime - track.fadeOutSec > nowCtx + relOffset) {
           gain.gain.setValueAtTime(track.volume, endPlayTime - track.fadeOutSec);
           gain.gain.linearRampToValueAtTime(0, endPlayTime);
@@ -245,6 +252,7 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
     logoImage,
     transform,
     logo,
+    textLayers,
     currentTime: clipStart,
     duration: exportVideo.duration,
     showGuides: false,
@@ -342,6 +350,7 @@ export async function exportComposedVideo(params: ExportJobParams): Promise<Expo
         logoImage,
         transform,
         logo,
+        textLayers,
         currentTime: t,
         duration: exportVideo.duration,
         showGuides: false,
@@ -409,6 +418,7 @@ export function exportFrameAsPng(
   logo: LogoConfig,
   currentTime: number,
   duration: number,
+  textLayers: TextLayer[] = [],
 ): Blob | null {
   const { width, height } = getExportDimensions(transform, '1080p');
   const canvas = document.createElement('canvas');
@@ -424,6 +434,7 @@ export function exportFrameAsPng(
     logoImage,
     transform,
     logo,
+    textLayers,
     currentTime,
     duration,
     showGuides: false,
@@ -447,6 +458,7 @@ export function captureFrameDataUrl(
   currentTime: number,
   duration: number,
   includeLogo: boolean,
+  textLayers: TextLayer[] = [],
 ): string | null {
   const { width, height } = getExportDimensions(transform, '1080p');
   const canvas = document.createElement('canvas');
@@ -462,6 +474,7 @@ export function captureFrameDataUrl(
     logoImage,
     transform,
     logo: includeLogo ? logo : { ...logo, enabled: false },
+    textLayers,
     currentTime,
     duration,
     showGuides: false,
