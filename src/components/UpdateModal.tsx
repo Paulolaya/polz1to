@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FolderDown,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -21,11 +22,13 @@ interface UpdateModalProps {
   receivedBytes: number;
   totalBytes: number;
   errorMessage: string | null;
+  savedDownloadsMessage?: string | null;
   autoDownload: boolean;
   onToggleAutoDownload: (enabled: boolean) => void;
   onCheckNow: () => void;
   onDownload: () => void;
   onInstall: () => void;
+  onOpenDownloads?: () => void;
   onOpenReleasePage: () => void;
   onClose: () => void;
 }
@@ -39,11 +42,13 @@ export function UpdateModal({
   receivedBytes,
   totalBytes,
   errorMessage,
+  savedDownloadsMessage,
   autoDownload,
   onToggleAutoDownload,
   onCheckNow,
   onDownload,
   onInstall,
+  onOpenDownloads,
   onOpenReleasePage,
   onClose,
 }: UpdateModalProps) {
@@ -154,16 +159,35 @@ export function UpdateModal({
                 )}
 
                 {status === 'ready' && (
-                  <div className="flex items-start gap-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded-lg p-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Descarga verificada y lista. Pulsa «Instalar actualización» para actualizar sin perder tus proyectos.</span>
+                  <div className="space-y-2">
+                    <div className="flex items-start gap-2 text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded-lg p-3">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-medium">
+                          {savedDownloadsMessage || `Descargada y guardada en Descargas/CorteRapido-v${release.versionName}.apk`}
+                        </p>
+                        <p className="text-[11px] text-emerald-100/80 leading-relaxed">
+                          Puedes instalarla ahora o manualmente desde la carpeta Descargas de tu teléfono.
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed px-1">
+                      Si Android muestra conflicto con la versión anterior (por cambio de firma en compilaciones antiguas), desinstala la app actual una sola vez e instala el archivo de Descargas; las próximas versiones se actualizarán encima sin desinstalar.
+                    </p>
                   </div>
                 )}
 
                 {status === 'needs-permission' && (
-                  <div className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
-                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span>Activa «Permitir desde esta fuente» en Android, regresa aquí y pulsa «Instalar actualización» otra vez.</span>
+                  <div className="space-y-2">
+                    <div className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
+                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        Activa «Permitir desde esta fuente» en Android, regresa aquí y pulsa «Instalar actualización», o ábrela manualmente desde Descargas.
+                      </span>
+                    </div>
+                    {savedDownloadsMessage && (
+                      <p className="text-[11px] text-emerald-300/90 px-1">{savedDownloadsMessage}</p>
+                    )}
                   </div>
                 )}
               </div>
@@ -197,14 +221,26 @@ export function UpdateModal({
           {/* Actions */}
           <div className="space-y-2 pt-1">
             {(status === 'ready' || status === 'needs-permission') && isNative && (
-              <button
-                type="button"
-                onClick={onInstall}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                Instalar actualización ahora
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onInstall}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Instalar actualización ahora
+                </button>
+                {onOpenDownloads && (
+                  <button
+                    type="button"
+                    onClick={onOpenDownloads}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-blue-200 bg-[#2563EB]/20 hover:bg-[#2563EB]/30 border border-[#3B82F6]/30 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <FolderDown className="w-4 h-4" />
+                    Abrir Descargas
+                  </button>
+                )}
+              </>
             )}
 
             {status === 'available' && isNative && (

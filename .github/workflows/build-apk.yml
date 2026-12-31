@@ -111,6 +111,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
+          echo "=== Firma SHA-256 del APK (debe coincidir entre versiones) ==="
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "SHA256:|SHA1:" || true
 
       - name: Preparar archivo APK final y manifiesto de actualización
         run: |

@@ -334,12 +334,19 @@ fs.writeFileSync(
   path.join(javaPkgDir, 'CorteRapidoUpdaterPlugin.java'),
   `package com.corterapido.editor;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.app.DownloadManager;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -348,8 +355,10 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -492,11 +501,103 @@ public class CorteRapidoUpdaterPlugin extends Plugin {
                     shaVerified = true;
                 }
 
+                boolean savedToDownloads = false;
+                String downloadsUri = "";
+                String downloadsFilename = finalName;
+                String downloadsMessage = "APK listo para instalar desde la app.";
+
+                try {
+                    Context ctx = getContext();
+                    String mimeType = "application/vnd.android.package-archive";
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentResolver resolver = ctx.getContentResolver();
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, finalName);
+                        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                        Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                        Uri itemUri = resolver.insert(collection, values);
+                        if (itemUri != null) {
+                            try (FileInputStream fis = new FileInputStream(outFile);
+                                 OutputStream os = resolver.openOutputStream(itemUri)) {
+                                if (os == null) {
+                                    throw new Exception("No se pudo abrir flujo hacia Descargas");
+                                }
+                                byte[] copyBuf = new byte[16384];
+                                int copyRead;
+                                while ((copyRead = fis.read(copyBuf)) != -1) {
+                                    os.write(copyBuf, 0, copyRead);
+                                }
+                                os.flush();
+                            } catch (Exception copyEx) {
+                                resolver.delete(itemUri, null, null);
+                                throw copyEx;
+                            }
+
+                            values.clear();
+                            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                            resolver.update(itemUri, values, null, null);
+
+                            try (Cursor c = resolver.query(
+                                itemUri,
+                                new String[]{MediaStore.MediaColumns.DISPLAY_NAME},
+                                null,
+                                null,
+                                null
+                            )) {
+                                if (c != null && c.moveToFirst()) {
+                                    String resolvedName = c.getString(0);
+                                    if (resolvedName != null && !resolvedName.trim().isEmpty()) {
+                                        downloadsFilename = resolvedName.trim();
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                                // Keep finalName fallback
+                            }
+
+                            savedToDownloads = true;
+                            downloadsUri = itemUri.toString();
+                            downloadsMessage = "Guardado en Descargas/" + downloadsFilename;
+                        }
+                    } else {
+                        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        if (!downloadsDir.exists()) downloadsDir.mkdirs();
+                        File destFile = new File(downloadsDir, finalName);
+                        try (FileInputStream fis = new FileInputStream(outFile);
+                             FileOutputStream fos = new FileOutputStream(destFile)) {
+                            byte[] copyBuf = new byte[16384];
+                            int copyRead;
+                            while ((copyRead = fis.read(copyBuf)) != -1) {
+                                fos.write(copyBuf, 0, copyRead);
+                            }
+                            fos.flush();
+                        }
+                        MediaScannerConnection.scanFile(
+                            ctx,
+                            new String[]{destFile.getAbsolutePath()},
+                            new String[]{mimeType},
+                            null
+                        );
+                        savedToDownloads = true;
+                        downloadsUri = Uri.fromFile(destFile).toString();
+                        downloadsMessage = "Guardado en Descargas/" + destFile.getName();
+                        downloadsFilename = destFile.getName();
+                    }
+                } catch (Exception dlEx) {
+                    downloadsMessage = "Descargado en la app (no se pudo copiar a Descargas: " + dlEx.getMessage() + ")";
+                }
+
                 JSObject ret = new JSObject();
                 ret.put("path", outFile.getAbsolutePath());
                 ret.put("sizeBytes", receivedBytes);
                 ret.put("sha256", actualSha);
                 ret.put("sha256Verified", shaVerified);
+                ret.put("savedToDownloads", savedToDownloads);
+                ret.put("downloadsFilename", downloadsFilename);
+                ret.put("downloadsUri", downloadsUri);
+                ret.put("downloadsMessage", downloadsMessage);
                 call.resolve(ret);
             } catch (Exception e) {
                 if (outFile != null && outFile.exists()) outFile.delete();
@@ -518,7 +619,7 @@ public class CorteRapidoUpdaterPlugin extends Plugin {
             Context ctx = getContext();
             File updatesDir = new File(ctx.getCacheDir(), "updates").getCanonicalFile();
             File apkFile = new File(path).getCanonicalFile();
-            if (!apkFile.exists() || !apkFile.getPath().startsWith(updatesDir.getPath())) {
+            if (!apkFile.exists() || !apkFile.getPath().startsWith(updatesDir.getPath() + File.separator)) {
                 call.reject("Archivo de actualización no encontrado o inválido");
                 return;
             }
@@ -556,6 +657,29 @@ public class CorteRapidoUpdaterPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("No se pudo abrir el instalador de Android: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openDownloads(PluginCall call) {
+        try {
+            Intent intent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception first) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_VIEW);
+                fallback.setDataAndType(
+                    Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload"),
+                    "vnd.android.document/directory"
+                );
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception second) {
+                call.reject("Abre la app de Archivos > Descargas para instalar el APK manualmente.");
+            }
         }
     }
 

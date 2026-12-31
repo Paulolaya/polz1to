@@ -81,6 +81,7 @@ import {
   getInstalledAppInfo,
   InstalledAppInfo,
   installDownloadedApk,
+  openDeviceDownloads,
   openExternalUrl,
   RemoteReleaseInfo,
   setAutoDownloadPref,
@@ -308,6 +309,7 @@ export default function App() {
   const [updateTotalBytes, setUpdateTotalBytes] = useState(0);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState<string | null>(null);
+  const [downloadedApkInfo, setDownloadedApkInfo] = useState<string | null>(null);
   const [autoDownloadUpdates, setAutoDownloadUpdates] = useState<boolean>(() => getAutoDownloadPref());
 
   const runApkDownload = useCallback(
@@ -317,6 +319,7 @@ export default function App() {
       setUpdateReceivedBytes(0);
       setUpdateTotalBytes(release.sizeBytes || 0);
       setUpdateError(null);
+      setDownloadedApkInfo(null);
       try {
         const res = await downloadUpdateApk(release, (p, recv, total) => {
           setUpdateProgress(p);
@@ -324,8 +327,19 @@ export default function App() {
           if (total > 0) setUpdateTotalBytes(total);
         });
         setDownloadedApkPath(res.path);
+        const savedInfo =
+          res.downloadsMessage ||
+          (res.savedToDownloads
+            ? `Guardado en Descargas/${res.downloadsFilename || `CorteRapido-v${release.versionName}.apk`}`
+            : null);
+        setDownloadedApkInfo(savedInfo);
         setUpdateStatus('ready');
-        showToast('success', `Actualización v${release.versionName} lista para instalar.`);
+        showToast(
+          'success',
+          savedInfo
+            ? `v${release.versionName} lista. ${savedInfo}`
+            : `Actualización v${release.versionName} lista para instalar.`,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al descargar la actualización.';
         setUpdateError(msg);
@@ -2153,7 +2167,9 @@ export default function App() {
             !isUpdateModalOpen && (
               <div className="shrink-0 px-3 sm:px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3">
                 <span className="text-xs font-medium text-emerald-200 truncate">
-                  Actualización v{latestRelease.versionName} descargada y lista
+                  {downloadedApkInfo
+                    ? `v${latestRelease.versionName} guardada en Descargas`
+                    : `Actualización v${latestRelease.versionName} descargada y lista`}
                 </span>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -2162,6 +2178,13 @@ export default function App() {
                     className="px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
                   >
                     Instalar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openDeviceDownloads()}
+                    className="text-xs text-blue-200 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Descargas
                   </button>
                   <button
                     type="button"
@@ -2408,6 +2431,7 @@ export default function App() {
         receivedBytes={updateReceivedBytes}
         totalBytes={updateTotalBytes}
         errorMessage={updateError}
+        savedDownloadsMessage={downloadedApkInfo}
         autoDownload={autoDownloadUpdates}
         onToggleAutoDownload={(next) => {
           setAutoDownloadUpdates(next);
@@ -2418,6 +2442,13 @@ export default function App() {
           if (latestRelease) void runApkDownload(latestRelease, false);
         }}
         onInstall={() => void handleInstallUpdate()}
+        onOpenDownloads={() => {
+          void openDeviceDownloads().then((opened) => {
+            if (!opened) {
+              showToast('info', 'Abre la app Archivos > Descargas para instalar el APK manualmente.');
+            }
+          });
+        }}
         onOpenReleasePage={() => {
           if (latestRelease?.releaseUrl) void openExternalUrl(latestRelease.releaseUrl);
         }}

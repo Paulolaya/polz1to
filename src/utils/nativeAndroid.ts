@@ -42,10 +42,20 @@ export interface CorteRapidoUpdaterPlugin {
     url: string;
     filename: string;
     expectedSha256?: string;
-  }): Promise<{ path: string; sizeBytes: number; sha256: string; sha256Verified: boolean }>;
+  }): Promise<{
+    path: string;
+    sizeBytes: number;
+    sha256: string;
+    sha256Verified: boolean;
+    savedToDownloads?: boolean;
+    downloadsFilename?: string;
+    downloadsUri?: string;
+    downloadsMessage?: string;
+  }>;
   installApk(options: {
     path: string;
   }): Promise<{ installed: boolean; needsPermission: boolean }>;
+  openDownloads?(): Promise<void>;
   openUrl(options: { url: string }): Promise<void>;
   addListener?(
     eventName: 'downloadProgress',

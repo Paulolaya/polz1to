@@ -221,7 +221,15 @@ export async function fetchLatestRelease(repo: string = DEFAULT_GITHUB_REPO): Pr
 export async function downloadUpdateApk(
   release: RemoteReleaseInfo,
   onProgress?: (progress: number, receivedBytes: number, totalBytes: number) => void,
-): Promise<{ path: string; sizeBytes: number; sha256Verified: boolean }> {
+): Promise<{
+  path: string;
+  sizeBytes: number;
+  sha256Verified: boolean;
+  savedToDownloads?: boolean;
+  downloadsFilename?: string;
+  downloadsUri?: string;
+  downloadsMessage?: string;
+}> {
   const updater = window.Capacitor?.Plugins?.CorteRapidoUpdater;
   if (!isNativeAndroid() || !updater) {
     throw new Error('La descarga e instalación directa solo funciona dentro del APK de Android.');
@@ -238,16 +246,32 @@ export async function downloadUpdateApk(
     }
   }
 
+  const versionTag = (release.versionName || 'update').replace(/[^0-9A-Za-z._-]/g, '');
+  const versionedFilename = `CorteRapido-v${versionTag}.apk`;
+
   try {
     return await updater.downloadApk({
       url: release.downloadUrl,
-      filename: release.apkName || `CorteRapido-${release.versionName}.apk`,
+      filename: versionedFilename,
       expectedSha256: release.sha256,
     });
   } finally {
     if (listenerHandle) {
       listenerHandle.remove().catch(() => {});
     }
+  }
+}
+
+export async function openDeviceDownloads(): Promise<boolean> {
+  const updater = window.Capacitor?.Plugins?.CorteRapidoUpdater;
+  if (!isNativeAndroid() || !updater?.openDownloads) {
+    return false;
+  }
+  try {
+    await updater.openDownloads();
+    return true;
+  } catch {
+    return false;
   }
 }
 
