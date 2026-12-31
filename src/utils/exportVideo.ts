@@ -3,6 +3,7 @@ import {
   ExportOptions,
   ExtraAudioTrack,
   getPresetById,
+  ImageExportOptions,
   LogoConfig,
   OriginalAudioConfig,
   TextLayer,
@@ -481,3 +482,103 @@ export function captureFrameDataUrl(
   });
   return canvas.toDataURL('image/jpeg', 0.9);
 }
+
+export interface ExportImageParams {
+  image: HTMLImageElement;
+  logoImage: HTMLImageElement | null;
+  transform: VideoTransform;
+  logo: LogoConfig;
+  textLayers: TextLayer[];
+  options: ImageExportOptions;
+}
+
+export interface ExportImageResult {
+  blob: Blob;
+  extension: string;
+  mimeType: string;
+  width: number;
+  height: number;
+}
+
+export async function exportComposedImage(params: ExportImageParams): Promise<ExportImageResult | null> {
+  const { image, logoImage, transform, logo, textLayers, options } = params;
+  const preset = getPresetById(transform.aspectRatio);
+  const scale = options.scale === 2 ? 2 : 1;
+  const width = Math.max(2, Math.round(preset.width * scale));
+  const height = Math.max(2, Math.round(preset.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  renderCompositionFrame({
+    ctx,
+    canvasWidth: width,
+    canvasHeight: height,
+    video: null,
+    image,
+    logoImage,
+    transform,
+    logo,
+    textLayers,
+    currentTime: 0,
+    duration: 0,
+    showGuides: false,
+  });
+
+  const mimeMap: Record<ImageExportOptions['format'], { mimeType: string; extension: string }> = {
+    png: { mimeType: 'image/png', extension: 'png' },
+    jpeg: { mimeType: 'image/jpeg', extension: 'jpg' },
+    webp: { mimeType: 'image/webp', extension: 'webp' },
+  };
+  const { mimeType, extension } = mimeMap[options.format] || mimeMap.png;
+  const quality = options.format === 'png' ? undefined : Math.max(0.5, Math.min(1, options.quality || 0.92));
+
+  const blob = await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((b) => resolve(b), mimeType, quality);
+  });
+  if (!blob) return null;
+
+  return { blob, extension, mimeType, width, height };
+}
+
+export function captureImageThumbnail(
+  image: HTMLImageElement | null,
+  logoImage: HTMLImageElement | null,
+  transform: VideoTransform,
+  logo: LogoConfig,
+  textLayers: TextLayer[],
+): string | null {
+  if (!image || !image.complete || !image.naturalWidth) return null;
+  const preset = getPresetById(transform.aspectRatio);
+  const maxW = 360;
+  const ratio = preset.height / preset.width;
+  const width = maxW;
+  const height = Math.max(120, Math.round(maxW * ratio));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  renderCompositionFrame({
+    ctx,
+    canvasWidth: width,
+    canvasHeight: height,
+    video: null,
+    image,
+    logoImage,
+    transform,
+    logo,
+    textLayers,
+    currentTime: 0,
+    duration: 0,
+    showGuides: false,
+  });
+
+  return canvas.toDataURL('image/jpeg', 0.78);
+}
+

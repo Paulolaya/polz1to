@@ -14,7 +14,9 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Focus,
+  Frame,
   Gauge,
+  Grid,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -42,9 +44,14 @@ import {
   ExportOptions,
   ExtraAudioTrack,
   getPresetById,
+  ImageExportFormat,
+  ImageExportOptions,
   INITIAL_AUTO_TRACK,
+  INITIAL_FRAME_BORDER,
+  INITIAL_IMAGE_EXPORT_OPTIONS,
   LogoConfig,
   OriginalAudioConfig,
+  ProjectKind,
   TextLayer,
   VideoTransform,
 } from '../types/editor';
@@ -54,6 +61,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { TextEditorSection } from './TextEditorSection';
 
 interface InspectorPanelProps {
+  mode?: ProjectKind;
   activeTab: ActivePanelTab;
   onTabChange: (tab: ActivePanelTab) => void;
   mobileSheetOpen: boolean;
@@ -117,6 +125,11 @@ interface InspectorPanelProps {
   onAnalyzeAutoTrack: (sensitivity?: AutoTrackSensitivity) => void;
   onCancelAutoTrack: () => void;
   onToggleAutoTrack: (enabled: boolean) => void;
+  imageExportOptions?: ImageExportOptions;
+  onImageExportOptionsChange?: (patch: Partial<ImageExportOptions>) => void;
+  onExportImage?: () => void;
+  onEditFrameAsImage?: () => void;
+  onQuickTrim?: (seconds: number | null) => void;
 }
 
 const TABS: { id: ActivePanelTab; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -143,6 +156,7 @@ const LOGO_ANCHORS = [
 
 export function InspectorPanel(props: InspectorPanelProps) {
   const {
+    mode = 'video',
     activeTab,
     onTabChange,
     mobileSheetOpen,
@@ -206,7 +220,15 @@ export function InspectorPanel(props: InspectorPanelProps) {
     onAnalyzeAutoTrack,
     onCancelAutoTrack,
     onToggleAutoTrack,
+    imageExportOptions = INITIAL_IMAGE_EXPORT_OPTIONS,
+    onImageExportOptionsChange,
+    onExportImage,
+    onEditFrameAsImage,
+    onQuickTrim,
   } = props;
+
+  const isImageMode = mode === 'image';
+  const visibleTabs = isImageMode ? TABS.filter((t) => t.id !== 'audio' && t.id !== 'cover') : TABS;
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -223,7 +245,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
       currentTime < selectedTrack.offsetSec + ((selectedTrack.trimEndSec || selectedTrack.duration) - selectedTrack.trimStartSec) - 0.15,
   );
 
-  const activeTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
+  const activeTabMeta = visibleTabs.find((t) => t.id === activeTab) || visibleTabs[0];
 
   const handleMobileTabClick = (id: ActivePanelTab) => {
     if (id === activeTab && mobileSheetOpen) {
@@ -551,130 +573,293 @@ export function InspectorPanel(props: InspectorPanelProps) {
             </div>
           </div>
 
-          {/* Smart Auto-Tracking */}
+          {/* Quick Trim & Frame-to-Image (Video only) */}
+          {!isImageMode && (
+            <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <h2 className="text-xs font-semibold text-slate-200">Recorte rápido</h2>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-slate-400">{formatTime(clipLen)}</span>
+              </div>
+              {onQuickTrim && (
+                <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+                  {[
+                    { label: '15s', val: 15 },
+                    { label: '30s', val: 30 },
+                    { label: '60s', val: 60 },
+                    { label: 'Todo', val: null },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      disabled={!hasVideo}
+                      onClick={() => onQuickTrim(item.val)}
+                      className="py-1.5 text-[11px] font-medium rounded-md text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {onEditFrameAsImage && (
+                <button
+                  type="button"
+                  disabled={!hasVideo}
+                  onClick={onEditFrameAsImage}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium text-emerald-300 bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Editar fotograma como imagen
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Smart Auto-Tracking (Video only) */}
+          {!isImageMode && (
+            <div className="pt-4 border-t border-white/[0.07] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <h2 className="text-xs font-semibold text-slate-200">Auto-seguimiento</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleAutoTrack(!(transform.autoTrack?.enabled))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    transform.autoTrack?.enabled
+                      ? 'bg-[#2563EB] text-white'
+                      : 'bg-white/[0.07] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {transform.autoTrack?.enabled ? 'Activo' : 'Desactivado'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Mueve el encuadre automáticamente para seguir la acción principal manteniendo todo el video sin bordes negros.
+              </p>
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+                {(
+                  [
+                    { id: 'smooth', label: 'Suave' },
+                    { id: 'balanced', label: 'Equilibrado' },
+                    { id: 'fast', label: 'Rápido' },
+                  ] as { id: AutoTrackSensitivity; label: string }[]
+                ).map((opt) => {
+                  const currentSens = transform.autoTrack?.sensitivity || 'balanced';
+                  const active = currentSens === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        const prevTrack = transform.autoTrack || INITIAL_AUTO_TRACK;
+                        onTransformChange({ autoTrack: { ...prevTrack, sensitivity: opt.id } });
+                      }}
+                      className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                        active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {isAnalyzingTrack ? (
+                <div className="space-y-2">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-blue-300 flex items-center gap-1.5">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Analizando movimiento…
+                    </span>
+                    <span className="font-mono-tabular text-white">{Math.round(autoTrackProgress * 100)}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                    <div
+                      className="h-full bg-[#2563EB] transition-[width] duration-150"
+                      style={{ width: `${Math.max(4, autoTrackProgress * 100)}%` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onCancelAutoTrack}
+                    className="w-full py-1.5 text-[11px] text-red-300 bg-red-500/10 hover:bg-red-500/20 rounded-md cursor-pointer"
+                  >
+                    Cancelar análisis
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!hasVideo}
+                  onClick={() => onAnalyzeAutoTrack(transform.autoTrack?.sensitivity || 'balanced')}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                >
+                  <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  {transform.autoTrack?.keyframes?.length
+                    ? `Reanalizar (${transform.autoTrack.keyframes.length} puntos)`
+                    : 'Analizar video'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Playback Speed (Video only) */}
+          {!isImageMode && (
+            <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Gauge className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <h2 className="text-xs font-semibold text-slate-200">Velocidad del video</h2>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-slate-300">
+                  {(transform.playbackSpeed || 1).toFixed(2).replace(/\.00$/, '')}×
+                </span>
+              </div>
+              <div className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((spd) => {
+                  const active = Math.abs((transform.playbackSpeed || 1) - spd) < 0.01;
+                  return (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => onTransformChange({ playbackSpeed: spd })}
+                      className={`py-1.5 text-[11px] font-mono-tabular font-medium rounded-md transition-colors cursor-pointer ${
+                        active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {spd}×
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Rounded Frame / Border & Safe-Zone Guide */}
           <div className="pt-4 border-t border-white/[0.07] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
-                <h2 className="text-xs font-semibold text-slate-200">Auto-seguimiento</h2>
+                <Frame className="w-3.5 h-3.5 text-[#60A5FA]" />
+                <h2 className="text-xs font-semibold text-slate-200">Marco y bordes</h2>
               </div>
               <button
                 type="button"
-                onClick={() => onToggleAutoTrack(!(transform.autoTrack?.enabled))}
+                onClick={() => {
+                  const cur = transform.frameBorder || INITIAL_FRAME_BORDER;
+                  onTransformChange({ frameBorder: { ...cur, enabled: !cur.enabled } });
+                }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                  transform.autoTrack?.enabled
+                  transform.frameBorder?.enabled
                     ? 'bg-[#2563EB] text-white'
                     : 'bg-white/[0.07] text-slate-400 hover:text-white'
                 }`}
               >
-                {transform.autoTrack?.enabled ? 'Activo' : 'Desactivado'}
+                {transform.frameBorder?.enabled ? 'Activo' : 'Inactivo'}
               </button>
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Mueve el encuadre automáticamente para seguir la acción principal manteniendo todo el video sin bordes negros.
-            </p>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
-              {(
-                [
-                  { id: 'smooth', label: 'Suave' },
-                  { id: 'balanced', label: 'Equilibrado' },
-                  { id: 'fast', label: 'Rápido' },
-                ] as { id: AutoTrackSensitivity; label: string }[]
-              ).map((opt) => {
-                const currentSens = transform.autoTrack?.sensitivity || 'balanced';
-                const active = currentSens === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      const prevTrack = transform.autoTrack || INITIAL_AUTO_TRACK;
-                      onTransformChange({ autoTrack: { ...prevTrack, sensitivity: opt.id } });
-                    }}
-                    className={`py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
-                      active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-            {isAnalyzingTrack ? (
-              <div className="space-y-2">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-blue-300 flex items-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Analizando movimiento…
-                  </span>
-                  <span className="font-mono-tabular text-white">{Math.round(autoTrackProgress * 100)}%</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="h-full bg-[#2563EB] transition-[width] duration-150"
-                    style={{ width: `${Math.max(4, autoTrackProgress * 100)}%` }}
+            {transform.frameBorder?.enabled && (
+              <div className="space-y-3 pt-1">
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Grosor del marco</span>
+                    <span className="font-mono-tabular text-slate-200">{transform.frameBorder.width}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={48}
+                    value={transform.frameBorder.width}
+                    onChange={(e) =>
+                      onTransformChange({
+                        frameBorder: { ...(transform.frameBorder || INITIAL_FRAME_BORDER), width: Number(e.target.value) },
+                      })
+                    }
+                    className="studio-slider"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={onCancelAutoTrack}
-                  className="w-full py-1.5 text-[11px] text-red-300 bg-red-500/10 hover:bg-red-500/20 rounded-md cursor-pointer"
-                >
-                  Cancelar análisis
-                </button>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Esquinas redondeadas</span>
+                    <span className="font-mono-tabular text-slate-200">{transform.frameBorder.radius}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={96}
+                    value={transform.frameBorder.radius}
+                    onChange={(e) =>
+                      onTransformChange({
+                        frameBorder: { ...(transform.frameBorder || INITIAL_FRAME_BORDER), radius: Number(e.target.value) },
+                      })
+                    }
+                    className="studio-slider"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-slate-400">Color</span>
+                  <div className="flex items-center gap-1.5">
+                    {['#FFFFFF', '#0B0C0F', '#2563EB', '#FACC15', '#EF4444'].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() =>
+                          onTransformChange({
+                            frameBorder: { ...(transform.frameBorder || INITIAL_FRAME_BORDER), color: c },
+                          })
+                        }
+                        className={`w-5 h-5 rounded-md border cursor-pointer ${
+                          transform.frameBorder?.color.toLowerCase() === c.toLowerCase()
+                            ? 'border-[#3B82F6] scale-110'
+                            : 'border-white/25'
+                        }`}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Color marco ${c}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={transform.frameBorder.color}
+                      onChange={(e) =>
+                        onTransformChange({
+                          frameBorder: { ...(transform.frameBorder || INITIAL_FRAME_BORDER), color: e.target.value },
+                        })
+                      }
+                      className="w-6 h-5 rounded bg-transparent border border-white/15 cursor-pointer"
+                    />
+                  </div>
+                </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                disabled={!hasVideo}
-                onClick={() => onAnalyzeAutoTrack(transform.autoTrack?.sensitivity || 'balanced')}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
-              >
-                <Focus className="w-3.5 h-3.5 text-[#60A5FA]" />
-                {transform.autoTrack?.keyframes?.length
-                  ? `Reanalizar (${transform.autoTrack.keyframes.length} puntos)`
-                  : 'Analizar video'}
-              </button>
             )}
-          </div>
 
-          {/* Playback Speed */}
-          <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <Gauge className="w-3.5 h-3.5 text-[#60A5FA]" />
-                <h2 className="text-xs font-semibold text-slate-200">Velocidad del video</h2>
-              </div>
-              <span className="text-[11px] font-mono-tabular text-slate-300">
-                {(transform.playbackSpeed || 1).toFixed(2).replace(/\.00$/, '')}×
+            <button
+              type="button"
+              onClick={() => onTransformChange({ showSafeZones: !transform.showSafeZones })}
+              className={`w-full inline-flex items-center justify-between px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                transform.showSafeZones
+                  ? 'bg-[#2563EB]/15 border-[#3B82F6]/60 text-white'
+                  : 'bg-[#181B23] border-white/[0.06] text-slate-300 hover:border-white/[0.16]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Grid className="w-3.5 h-3.5 text-[#60A5FA]" />
+                Guías seguras (TikTok · Reels)
               </span>
-            </div>
-            <div className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
-              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((spd) => {
-                const active = Math.abs((transform.playbackSpeed || 1) - spd) < 0.01;
-                return (
-                  <button
-                    key={spd}
-                    type="button"
-                    onClick={() => onTransformChange({ playbackSpeed: spd })}
-                    className={`py-1.5 text-[11px] font-mono-tabular font-medium rounded-md transition-colors cursor-pointer ${
-                      active ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {spd}×
-                  </button>
-                );
-              })}
-            </div>
+              <span className="text-[11px] font-medium text-slate-400">
+                {transform.showSafeZones ? 'Visible' : 'Oculta'}
+              </span>
+            </button>
           </div>
 
           {/* Quick Color Filters */}
           <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
             <div className="flex items-center gap-1.5">
               <Palette className="w-3.5 h-3.5 text-[#60A5FA]" />
-              <h2 className="text-xs font-semibold text-slate-200">Filtros rápidos</h2>
+              <h2 className="text-xs font-semibold text-slate-200">Filtros de color</h2>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-5 gap-1">
               {COLOR_FILTER_PRESETS.map((preset) => {
                 const currentId: ColorFilterPresetId = transform.filterPreset || 'original';
                 const active = currentId === preset.id;
@@ -688,7 +873,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                         adjustments: { ...preset.adjustments },
                       })
                     }
-                    className={`py-2 px-1 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer ${
+                    className={`py-2 px-0.5 text-[10px] font-medium rounded-lg border transition-colors truncate cursor-pointer ${
                       active
                         ? 'bg-[#2563EB]/20 border-[#3B82F6] text-white'
                         : 'bg-[#181B23] border-white/[0.06] text-slate-300 hover:border-white/[0.16]'
@@ -707,60 +892,54 @@ export function InspectorPanel(props: InspectorPanelProps) {
               onClick={() => setShowColorAdjust((v) => !v)}
               className="w-full flex items-center justify-between text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
             >
-              <span>Ajustes de imagen</span>
+              <span>Ajustes avanzados de color</span>
               <span className="text-[11px] font-normal text-slate-400">
                 {showColorAdjust ? 'Ocultar' : 'Mostrar'}
               </span>
             </button>
             {showColorAdjust && (
               <div className="space-y-3 pt-1">
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Brillo</span>
-                    <span className="font-mono-tabular text-slate-200">{transform.adjustments.brightness}%</span>
+                {([
+                  { key: 'brightness', label: 'Brillo', min: 50, max: 150, suffix: '%', val: transform.adjustments.brightness },
+                  { key: 'exposure', label: 'Exposición', min: -50, max: 50, suffix: '', val: transform.adjustments.exposure || 0 },
+                  { key: 'contrast', label: 'Contraste', min: 50, max: 150, suffix: '%', val: transform.adjustments.contrast },
+                  { key: 'saturation', label: 'Saturación', min: 0, max: 200, suffix: '%', val: transform.adjustments.saturation },
+                  { key: 'warmth', label: 'Temperatura', min: -50, max: 50, suffix: '', val: transform.adjustments.warmth || 0 },
+                  { key: 'fade', label: 'Desvanecimiento', min: 0, max: 100, suffix: '%', val: transform.adjustments.fade || 0 },
+                  { key: 'vignette', label: 'Viñeta', min: 0, max: 100, suffix: '%', val: transform.adjustments.vignette || 0 },
+                  { key: 'grain', label: 'Grano de cine', min: 0, max: 60, suffix: '', val: transform.adjustments.grain || 0 },
+                  { key: 'blur', label: 'Desenfoque', min: 0, max: 20, suffix: 'px', val: transform.adjustments.blur || 0 },
+                ] as const).map((ctl) => (
+                  <div key={ctl.key} className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-400">{ctl.label}</span>
+                      <span className="font-mono-tabular text-slate-200">{ctl.val}{ctl.suffix}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={ctl.min}
+                      max={ctl.max}
+                      value={ctl.val}
+                      onChange={(e) => onAdjustmentsChange({ [ctl.key]: Number(e.target.value) })}
+                      className="studio-slider"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={50}
-                    max={150}
-                    value={transform.adjustments.brightness}
-                    onChange={(e) => onAdjustmentsChange({ brightness: Number(e.target.value) })}
-                    className="studio-slider"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Contraste</span>
-                    <span className="font-mono-tabular text-slate-200">{transform.adjustments.contrast}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={50}
-                    max={150}
-                    value={transform.adjustments.contrast}
-                    onChange={(e) => onAdjustmentsChange({ contrast: Number(e.target.value) })}
-                    className="studio-slider"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Saturación</span>
-                    <span className="font-mono-tabular text-slate-200">{transform.adjustments.saturation}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={200}
-                    value={transform.adjustments.saturation}
-                    onChange={(e) => onAdjustmentsChange({ saturation: Number(e.target.value) })}
-                    className="studio-slider"
-                  />
-                </div>
+                ))}
                 <button
                   type="button"
                   onClick={() => {
                     onTransformChange({ filterPreset: 'original' });
-                    onAdjustmentsChange({ brightness: 100, contrast: 100, saturation: 100 });
+                    onAdjustmentsChange({
+                      brightness: 100,
+                      contrast: 100,
+                      saturation: 100,
+                      exposure: 0,
+                      warmth: 0,
+                      fade: 0,
+                      vignette: 0,
+                      grain: 0,
+                      blur: 0,
+                    });
                   }}
                   className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
                 >
@@ -1416,7 +1595,100 @@ export function InspectorPanel(props: InspectorPanelProps) {
       )}
 
       {/* ================= EXPORTAR ================= */}
-      {activeTab === 'export' && (
+      {activeTab === 'export' && isImageMode && (
+        <div className="space-y-5">
+          <div className="space-y-1.5 text-xs text-slate-400 pb-4 border-b border-white/[0.07]">
+            <div className="flex justify-between">
+              <span>Formato</span>
+              <span className="font-mono-tabular text-slate-200">
+                {preset.id} · {preset.width * imageExportOptions.scale}×{preset.height * imageExportOptions.scale}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Archivo</span>
+              <span className="font-mono-tabular text-slate-200 uppercase">
+                {imageExportOptions.format}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Capas de texto</span>
+              <span className="font-mono-tabular text-slate-200">{textLayers.length}</span>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-200 mb-2">Formato de imagen</h3>
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+                {(['png', 'jpeg', 'webp'] as ImageExportFormat[]).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => onImageExportOptionsChange?.({ format: fmt })}
+                    className={`py-2 text-xs font-semibold uppercase rounded-md transition-colors cursor-pointer ${
+                      imageExportOptions.format === fmt ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {fmt === 'jpeg' ? 'JPG' : fmt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-xs font-semibold text-slate-200 mb-2">Escala de resolución</h3>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0D0F14] border border-white/[0.06]">
+                {([1, 2] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => onImageExportOptionsChange?.({ scale: sc })}
+                    className={`py-2 text-xs font-semibold font-mono-tabular rounded-md transition-colors cursor-pointer ${
+                      imageExportOptions.scale === sc ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {sc}× ({preset.width * sc}×{preset.height * sc})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {imageExportOptions.format !== 'png' && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-400">Calidad</span>
+                  <span className="font-mono-tabular text-slate-200">{Math.round(imageExportOptions.quality * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.6}
+                  max={1}
+                  step={0.02}
+                  value={imageExportOptions.quality}
+                  onChange={(e) => onImageExportOptionsChange?.({ quality: Number(e.target.value) })}
+                  className="studio-slider"
+                />
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={!hasVideo}
+            onClick={onExportImage}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-white/10 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            Exportar imagen
+          </button>
+
+          <div className="sm:hidden pt-1">
+            <PWAInstallButton />
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'export' && !isImageMode && (
         <div className="space-y-5">
           <div className="space-y-1.5 text-xs text-slate-400 pb-4 border-b border-white/[0.07]">
             <div className="flex justify-between">
@@ -1566,7 +1838,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex w-[356px] shrink-0 flex-col bg-[#12141A] border-l border-white/[0.08] min-h-0">
         <div className="flex items-center border-b border-white/[0.08] px-1.5 pt-1.5 gap-0.5 overflow-x-auto">
-          {TABS.map(({ id, label, icon: Icon }) => {
+          {visibleTabs.map(({ id, label, icon: Icon }) => {
             const isActive = activeTab === id;
             return (
               <button
@@ -1605,12 +1877,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
         </div>
       )}
 
-      {/* Mobile Android Fixed Bottom Navigation Rail (scrollable for 7 tools) */}
+      {/* Mobile Android Fixed Bottom Navigation Rail (scrollable for tools) */}
       <nav
         aria-label="Herramientas del editor"
         className="lg:hidden shrink-0 h-[60px] bg-[#101217] border-t border-white/[0.08] flex items-center gap-0.5 overflow-x-auto px-1 z-40 pb-[env(safe-area-inset-bottom)]"
       >
-        {TABS.map(({ id, label, icon: Icon }) => {
+        {visibleTabs.map(({ id, label, icon: Icon }) => {
           const isActive = activeTab === id && mobileSheetOpen;
           return (
             <button

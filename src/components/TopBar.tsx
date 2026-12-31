@@ -1,8 +1,9 @@
-import { ArrowDownToLine, Check, Download, FolderClock, FolderOpen, Link2, Loader2, Redo2, RefreshCw, RotateCcw, Undo2 } from 'lucide-react';
-import { getPresetById, AspectRatioId } from '../types/editor';
+import { ArrowDownToLine, Check, Download, FolderClock, FolderOpen, Home, Link2, Loader2, Redo2, RefreshCw, RotateCcw, Undo2 } from 'lucide-react';
+import { getPresetById, AspectRatioId, ProjectKind } from '../types/editor';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
+  mode?: ProjectKind;
   hasVideo: boolean;
   videoName: string;
   aspectRatio: AspectRatioId;
@@ -11,6 +12,7 @@ interface TopBarProps {
   canUndo: boolean;
   canRedo: boolean;
   updateState: 'none' | 'available' | 'downloading' | 'ready';
+  onGoHome?: () => void;
   onOpenUpdates: () => void;
   onOpenProjects: () => void;
   onUndo: () => void;
@@ -23,6 +25,7 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  mode = 'video',
   hasVideo,
   videoName,
   aspectRatio,
@@ -31,6 +34,7 @@ export function TopBar({
   canUndo,
   canRedo,
   updateState,
+  onGoHome,
   onOpenUpdates,
   onOpenProjects,
   onUndo,
@@ -42,11 +46,24 @@ export function TopBar({
   isExporting,
 }: TopBarProps) {
   const preset = getPresetById(aspectRatio);
+  const isImage = mode === 'image';
 
   return (
     <header className="h-14 shrink-0 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-5 bg-[#101217] border-b border-white/[0.08]">
-      {/* Zone 1: Brand wordmark + compact Proyectos access */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      {/* Zone 1: Home + Brand wordmark + compact Proyectos access */}
+      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {onGoHome && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Volver al inicio"
+            aria-label="Inicio"
+          >
+            <Home className="w-3.5 h-3.5 text-slate-300" />
+            <span className="hidden sm:inline">Inicio</span>
+          </button>
+        )}
         <span className="text-[15px] sm:text-[17px] font-bold tracking-tight text-white whitespace-nowrap shrink-0">
           CorteRápido
         </span>
@@ -58,7 +75,7 @@ export function TopBar({
           aria-label="Mis proyectos"
         >
           <FolderClock className="w-3.5 h-3.5 text-[#60A5FA]" />
-          <span className="hidden sm:inline">Proyectos</span>
+          <span className="hidden md:inline">Proyectos</span>
           {projectCount > 0 && (
             <span className="text-[10px] font-mono-tabular px-1.5 py-0.2 rounded bg-[#2563EB]/30 text-blue-200 leading-tight">
               {projectCount}
@@ -75,17 +92,19 @@ export function TopBar({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <FolderOpen className="w-4 h-4" />
-          Subir video
+          {isImage ? 'Subir imagen' : 'Subir video'}
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenSocialImport}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Link2 className="w-4 h-4" />
-          Desde enlace
-        </button>
+        {!isImage && (
+          <button
+            type="button"
+            onClick={onOpenSocialImport}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Link2 className="w-4 h-4" />
+            Desde enlace
+          </button>
+        )}
 
         {hasVideo && (
           <>
@@ -153,21 +172,23 @@ export function TopBar({
           type="button"
           onClick={onOpenUpload}
           className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] transition-colors cursor-pointer"
-          aria-label="Subir video"
-          title="Subir video"
+          aria-label={isImage ? 'Subir imagen' : 'Subir video'}
+          title={isImage ? 'Subir imagen' : 'Subir video'}
         >
           <FolderOpen className="w-4 h-4" />
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenSocialImport}
-          className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] transition-colors cursor-pointer"
-          aria-label="Importar desde enlace"
-          title="Importar desde enlace"
-        >
-          <Link2 className="w-4 h-4" />
-        </button>
+        {!isImage && (
+          <button
+            type="button"
+            onClick={onOpenSocialImport}
+            className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] transition-colors cursor-pointer"
+            aria-label="Importar desde enlace"
+            title="Importar desde enlace"
+          >
+            <Link2 className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Film, FolderOpen, Pencil, Plus, Trash2, X, Check } from 'lucide-react';
+import { Copy, Film, FolderOpen, Image as ImageIcon, Pencil, Plus, Trash2, X, Check } from 'lucide-react';
 import { SavedProjectSummary } from '../types/editor';
 import { formatTimeShort } from '../utils/audioUtils';
 import { formatRelativeTime } from '../utils/projectStore';
@@ -124,10 +124,12 @@ export function ProjectsModal({
                           alt={p.title}
                           className="w-full h-full object-cover"
                         />
+                      ) : p.kind === 'image' ? (
+                        <ImageIcon className="w-6 h-6 text-emerald-400/70" />
                       ) : (
                         <Film className="w-6 h-6 text-slate-600" />
                       )}
-                      {p.durationSec > 0 && (
+                      {p.kind !== 'image' && p.durationSec > 0 && (
                         <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[9px] font-mono-tabular bg-black/80 text-white rounded">
                           {formatTimeShort(p.durationSec)}
                         </span>
@@ -171,7 +173,7 @@ export function ProjectsModal({
                           </button>
                         )}
                         <p className="text-[11px] text-slate-400 mt-0.5 font-mono-tabular">
-                          {p.aspectRatio} · {formatRelativeTime(p.updatedAt)}
+                          {p.kind === 'image' ? 'Imagen' : 'Video'} · {p.aspectRatio} · {formatRelativeTime(p.updatedAt)}
                         </p>
                         {(p.textCount > 0 || p.audioCount > 0) && (
                           <p className="text-[10px] text-slate-500 mt-0.5">

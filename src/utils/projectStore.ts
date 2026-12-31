@@ -2,8 +2,10 @@ import {
   CoverConfig,
   ExportOptions,
   ExtraAudioTrack,
+  ImageExportOptions,
   LogoConfig,
   OriginalAudioConfig,
+  ProjectKind,
   SavedProjectSummary,
   TextLayer,
   VideoTransform,
@@ -34,6 +36,7 @@ export interface StoredAudioTrack {
 
 export interface StoredProjectRecord {
   id: string;
+  kind?: ProjectKind;
   title: string;
   updatedAt: number;
   thumbnailDataUrl: string | null;
@@ -53,6 +56,15 @@ export interface StoredProjectRecord {
     blob?: Blob | null;
     remoteUrl?: string;
   } | null;
+  image?: {
+    id: string;
+    name: string;
+    sourceType: 'upload' | 'frame' | 'sample';
+    width: number;
+    height: number;
+    fileSizeBytes?: number;
+    blob?: Blob | null;
+  } | null;
   transform: VideoTransform;
   logo: LogoConfig;
   textLayers: TextLayer[];
@@ -62,6 +74,7 @@ export interface StoredProjectRecord {
   trimStart: number;
   trimEnd: number;
   exportOptions: ExportOptions;
+  imageExportOptions?: ImageExportOptions;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -147,22 +160,27 @@ export async function listSavedProjects(): Promise<SavedProjectSummary[]> {
     db.close();
 
     return all
-      .map((rec) => ({
-        id: rec.id,
-        title: rec.title || rec.video?.name || 'Proyecto sin título',
-        updatedAt: rec.updatedAt || 0,
-        aspectRatio: rec.transform?.aspectRatio || '9:16',
-        durationSec: rec.video?.duration || 0,
-        thumbnailDataUrl:
-          rec.thumbnailDataUrl ||
-          rec.cover?.dataUrl ||
-          rec.video?.thumbnails?.[0] ||
-          null,
-        hasVideo: Boolean(rec.video),
-        textCount: Array.isArray(rec.textLayers) ? rec.textLayers.length : 0,
-        audioCount: Array.isArray(rec.audioTracks) ? rec.audioTracks.length : 0,
-        sourceType: rec.video?.sourceType,
-      }))
+      .map((rec) => {
+        const kind = rec.kind || (rec.image && !rec.video ? 'image' : 'video');
+        return {
+          id: rec.id,
+          kind,
+          title: rec.title || rec.video?.name || rec.image?.name || 'Proyecto sin título',
+          updatedAt: rec.updatedAt || 0,
+          aspectRatio: rec.transform?.aspectRatio || '9:16',
+          durationSec: kind === 'video' ? rec.video?.duration || 0 : 0,
+          thumbnailDataUrl:
+            rec.thumbnailDataUrl ||
+            rec.cover?.dataUrl ||
+            rec.video?.thumbnails?.[0] ||
+            null,
+          hasVideo: Boolean(rec.video),
+          hasImage: Boolean(rec.image),
+          textCount: Array.isArray(rec.textLayers) ? rec.textLayers.length : 0,
+          audioCount: Array.isArray(rec.audioTracks) ? rec.audioTracks.length : 0,
+          sourceType: kind === 'image' ? rec.image?.sourceType : rec.video?.sourceType,
+        };
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt);
   } catch {
     return [];
@@ -220,17 +238,20 @@ export async function duplicateProjectRecord(id: string): Promise<SavedProjectSu
   };
   const ok = await saveProjectRecord(copy);
   if (!ok) return null;
+  const kind = copy.kind || (copy.image && !copy.video ? 'image' : 'video');
   return {
     id: copy.id,
+    kind,
     title: copy.title,
     updatedAt: copy.updatedAt,
     aspectRatio: copy.transform.aspectRatio,
-    durationSec: copy.video?.duration || 0,
+    durationSec: kind === 'video' ? copy.video?.duration || 0 : 0,
     thumbnailDataUrl: copy.thumbnailDataUrl || copy.video?.thumbnails?.[0] || null,
     hasVideo: Boolean(copy.video),
+    hasImage: Boolean(copy.image),
     textCount: copy.textLayers.length,
     audioCount: copy.audioTracks.length,
-    sourceType: copy.video?.sourceType,
+    sourceType: kind === 'image' ? copy.image?.sourceType : copy.video?.sourceType,
   };
 }
 

@@ -8,12 +8,17 @@ import {
   ExportCompleteResult,
   ExportOptions,
   ExtraAudioTrack,
+  ImageExportOptions,
+  ImageSource,
   INITIAL_AUTO_TRACK,
   INITIAL_COVER_CONFIG,
+  INITIAL_FRAME_BORDER,
+  INITIAL_IMAGE_EXPORT_OPTIONS,
   INITIAL_ORIGINAL_AUDIO,
   INITIAL_VIDEO_TRANSFORM,
   LogoConfig,
   OriginalAudioConfig,
+  ProjectKind,
   SavedProjectSummary,
   SelectedLayer,
   SocialExtractResponse,
@@ -35,8 +40,15 @@ import {
   triggerBlobDownload,
   tryDecodeAudioFromUrl,
 } from './utils/audioUtils';
-import { captureFrameDataUrl, exportComposedVideo, exportFrameAsPng } from './utils/exportVideo';
+import {
+  captureFrameDataUrl,
+  captureImageThumbnail,
+  exportComposedImage,
+  exportComposedVideo,
+  exportFrameAsPng,
+} from './utils/exportVideo';
 import { generateSampleVideoFile } from './utils/sampleVideo';
+import { generateSampleImage } from './utils/sampleImage';
 import {
   configureAndroidSystemBars,
   listenForSharedLink,
@@ -61,6 +73,7 @@ import { SocialImportModal } from './components/SocialImportModal';
 import { ProjectsModal } from './components/ProjectsModal';
 import { ExportCompleteModal } from './components/ExportCompleteModal';
 import { UpdateModal } from './components/UpdateModal';
+import { HomeHub } from './components/HomeHub';
 import {
   downloadUpdateApk,
   fetchLatestRelease,
@@ -92,6 +105,10 @@ function createProjectId(): string {
 export default function App() {
   const initialDefaultsRef = useRef(loadDefaultPreferences());
 
+  const [appView, setAppView] = useState<'home' | 'editor'>(() =>
+    typeof window !== 'undefined' && window.__CORTERAPIDO_SHARED_URL__ ? 'editor' : 'home',
+  );
+  const [editorMode, setEditorMode] = useState<ProjectKind>('video');
   const [activeTab, setActiveTab] = useState<ActivePanelTab>('format');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [selectedLayer, setSelectedLayer] = useState<SelectedLayer>('logo');
@@ -109,6 +126,11 @@ export default function App() {
   const saveNowRef = useRef<() => Promise<void>>(async () => {});
 
   const [videoSource, setVideoSource] = useState<VideoSource | null>(null);
+  const [imageSource, setImageSource] = useState<ImageSource | null>(null);
+  const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
+  const [imageExportOptions, setImageExportOptions] = useState<ImageExportOptions>(
+    INITIAL_IMAGE_EXPORT_OPTIONS,
+  );
   const [isLoadingSample, setIsLoadingSample] = useState(false);
 
   const [transform, setTransform] = useState<VideoTransform>(() => ({
@@ -174,6 +196,7 @@ export default function App() {
   });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const videoGainRef = useRef<GainNode | null>(null);
@@ -230,24 +253,44 @@ export default function App() {
     img.src = logo.dataUrl;
   }, [logo.dataUrl]);
 
-  // Load recent saved projects on app launch; show Projects modal if any exist
+  // Load recent saved projects on app launch (displayed directly on HomeHub)
   useEffect(() => {
     let alive = true;
     listSavedProjects().then((items) => {
       if (!alive) return;
       setProjectsList(items);
-      if (items.length > 0 && !window.__CORTERAPIDO_SHARED_URL__) {
-        setIsProjectsModalOpen(true);
-      }
     });
     return () => {
       alive = false;
     };
   }, []);
 
+  // Load HTMLImageElement whenever imageSource changes
+  useEffect(() => {
+    if (!imageSource?.url) {
+      setImageElement(null);
+      return;
+    }
+    let alive = true;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (alive) setImageElement(img);
+    };
+    img.onerror = () => {
+      if (alive) setImageElement(null);
+    };
+    img.src = imageSource.url;
+    return () => {
+      alive = false;
+    };
+  }, [imageSource?.url]);
+
   useEffect(() => {
     void configureAndroidSystemBars();
     return listenForSharedLink((sharedUrl) => {
+      setAppView('editor');
+      setEditorMode('video');
       setIsProjectsModalOpen(false);
       setSharedSocialUrl(sharedUrl);
       setIsSocialModalOpen(true);
@@ -370,6 +413,15 @@ export default function App() {
     }
     prevVideoUrlRef.current = videoSource?.url || null;
   }, [videoSource?.url]);
+
+  const prevImageUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevImageUrlRef.current;
+    if (prev && prev !== imageSource?.url && prev.startsWith('blob:')) {
+      URL.revokeObjectURL(prev);
+    }
+    prevImageUrlRef.current = imageSource?.url || null;
+  }, [imageSource?.url]);
 
   const prevExportPreviewRef = useRef<string | null>(null);
   useEffect(() => {
@@ -619,6 +671,8 @@ export default function App() {
       const nextProjectId = createProjectId();
       setProjectId(nextProjectId);
       setProjectTitle(meta.name.replace(/\.[^/.]+$/, ''));
+      setEditorMode('video');
+      setAppView('editor');
       setTextLayers([]);
       clearHistory();
 
@@ -704,6 +758,129 @@ export default function App() {
     },
     [loadVideoIntoEditor, showToast, transform.aspectRatio],
   );
+
+  const loadImageIntoEditor = useCallback(
+    (source: ImageSource) => {
+      stopAllExtraAudio();
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+      }
+      setIsPlaying(false);
+      setProjectId(createProjectId());
+      setProjectTitle(source.name.replace(/\.[^/.]+$/, ''));
+      setEditorMode('image');
+      setAppView('editor');
+      setImageSource(source);
+      setVideoSource(null);
+      setAudioTracks([]);
+      setTextLayers([]);
+      setCover(INITIAL_COVER_CONFIG);
+      setTransform((prev) => ({
+        ...prev,
+        panX: 0,
+        panY: 0,
+        zoom: 1,
+        flipH: false,
+        flipV: false,
+        rotation: 0,
+        crop: { top: 0, bottom: 0, left: 0, right: 0 },
+        autoTrack: INITIAL_AUTO_TRACK,
+        playbackSpeed: 1,
+        filterPreset: 'original',
+        adjustments: { ...INITIAL_VIDEO_TRANSFORM.adjustments },
+        frameBorder: INITIAL_FRAME_BORDER,
+      }));
+      setActiveTab((cur) => (cur === 'audio' || cur === 'cover' ? 'format' : cur));
+      setSelectedLayer('video');
+      setMobileSheetOpen(false);
+      clearHistory();
+    },
+    [stopAllExtraAudio, clearHistory],
+  );
+
+  const handleUploadImageFile = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        showToast('error', 'Selecciona una imagen válida (PNG, JPG o WebP).');
+        return;
+      }
+      try {
+        const url = URL.createObjectURL(file);
+        const dims = await new Promise<{ w: number; h: number }>((resolve, reject) => {
+          const probe = new Image();
+          probe.onload = () => resolve({ w: probe.naturalWidth || 1080, h: probe.naturalHeight || 1080 });
+          probe.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+          probe.src = url;
+        });
+        loadImageIntoEditor({
+          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          url,
+          width: dims.w,
+          height: dims.h,
+          sourceType: 'upload',
+          fileSizeBytes: file.size,
+          blob: file,
+        });
+        showToast('success', 'Imagen lista para editar.');
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'No se pudo cargar la imagen.');
+      }
+    },
+    [loadImageIntoEditor, showToast],
+  );
+
+  const handleLoadSampleImage = useCallback(async () => {
+    setIsLoadingSample(true);
+    try {
+      const sample = await generateSampleImage();
+      loadImageIntoEditor(sample);
+      showToast('success', 'Lienzo editorial listo para diseñar.');
+    } catch {
+      showToast('error', 'No se pudo crear el lienzo de prueba.');
+    } finally {
+      setIsLoadingSample(false);
+    }
+  }, [loadImageIntoEditor, showToast]);
+
+  const handleEditCurrentFrameAsImage = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !videoSource) return;
+    try {
+      const rawCanvas = document.createElement('canvas');
+      rawCanvas.width = video.videoWidth || 1080;
+      rawCanvas.height = video.videoHeight || 1920;
+      const rctx = rawCanvas.getContext('2d');
+      if (!rctx) return;
+      rctx.drawImage(video, 0, 0, rawCanvas.width, rawCanvas.height);
+      const blob = await new Promise<Blob | null>((resolve) => rawCanvas.toBlob(resolve, 'image/png'));
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const baseName = (projectTitle || videoSource.name).replace(/\.[^/.]+$/, '');
+      stopAllExtraAudio();
+      video.pause();
+      setIsPlaying(false);
+      setProjectId(createProjectId());
+      setProjectTitle(`${baseName} (fotograma)`);
+      setEditorMode('image');
+      setImageSource({
+        id: `img_frame_${Date.now()}`,
+        name: `${baseName}_fotograma.png`,
+        url,
+        width: rawCanvas.width,
+        height: rawCanvas.height,
+        sourceType: 'frame',
+        fileSizeBytes: blob.size,
+        blob,
+      });
+      setVideoSource(null);
+      setAudioTracks([]);
+      setActiveTab((cur) => (cur === 'audio' || cur === 'cover' ? 'format' : cur));
+      showToast('success', 'Fotograma abierto en el editor de imagen. Tus textos y logo siguen editables.');
+    } catch {
+      showToast('error', 'No se pudo capturar el fotograma.');
+    }
+  }, [videoSource, projectTitle, stopAllExtraAudio, showToast]);
 
   const handleLoadSampleVideo = useCallback(async () => {
     setIsLoadingSample(true);
@@ -1091,6 +1268,7 @@ export default function App() {
     setProjectId(createProjectId());
     setProjectTitle('');
     setVideoSource(null);
+    setImageSource(null);
     setCurrentTime(0);
     setTrimStart(0);
     setTrimEnd(0);
@@ -1112,7 +1290,8 @@ export default function App() {
       filterPreset: 'original',
       playbackSpeed: 1,
       autoTrack: INITIAL_AUTO_TRACK,
-      adjustments: { brightness: 100, contrast: 100, saturation: 100 },
+      frameBorder: INITIAL_FRAME_BORDER,
+      adjustments: { ...INITIAL_VIDEO_TRANSFORM.adjustments },
     }));
     setPlaybackRate(1);
     setAutoSaveState('idle');
@@ -1295,34 +1474,61 @@ export default function App() {
     [transform.autoTrack, videoSource, handleAnalyzeAutoTrack, recordHistorySnapshot, showToast],
   );
 
-  // Continuous IndexedDB auto-save
+  // Continuous IndexedDB auto-save (supports both Video and Image projects)
   const persistCurrentProject = useCallback(async () => {
-    if (!videoSource || isRestoringRef.current) return;
+    if (isRestoringRef.current) return;
+    if (editorMode === 'video' && !videoSource) return;
+    if (editorMode === 'image' && !imageSource) return;
+
     setAutoSaveState('saving');
     try {
-      const storedAudio = audioTracks.map((t) => serializeAudioTrack(t));
-      const thumb = cover.dataUrl || videoSource.thumbnails[0] || null;
+      const storedAudio = editorMode === 'video' ? audioTracks.map((t) => serializeAudioTrack(t)) : [];
+      const thumb =
+        editorMode === 'image'
+          ? captureImageThumbnail(imageElement, logoImage, transform, logo, textLayers)
+          : cover.dataUrl || videoSource?.thumbnails[0] || null;
+      const fallbackTitle =
+        editorMode === 'image'
+          ? imageSource?.name.replace(/\.[^/.]+$/, '') || 'Imagen sin título'
+          : videoSource?.name.replace(/\.[^/.]+$/, '') || 'Video sin título';
+
       const ok = await saveProjectRecord({
         id: projectId,
-        title: projectTitle || videoSource.name.replace(/\.[^/.]+$/, ''),
+        kind: editorMode,
+        title: projectTitle || fallbackTitle,
         updatedAt: Date.now(),
         thumbnailDataUrl: thumb,
-        video: {
-          id: videoSource.id,
-          name: videoSource.name,
-          sourceType: videoSource.sourceType,
-          platform: videoSource.platform,
-          author: videoSource.author,
-          duration: videoSource.duration,
-          width: videoSource.width,
-          height: videoSource.height,
-          hasAudio: videoSource.hasAudio,
-          peaks: videoSource.peaks,
-          thumbnails: videoSource.thumbnails,
-          fileSizeBytes: videoSource.fileSizeBytes,
-          blob: videoSource.blob || null,
-          remoteUrl: videoSource.sourceType === 'social' ? videoSource.url : undefined,
-        },
+        video:
+          editorMode === 'video' && videoSource
+            ? {
+                id: videoSource.id,
+                name: videoSource.name,
+                sourceType: videoSource.sourceType,
+                platform: videoSource.platform,
+                author: videoSource.author,
+                duration: videoSource.duration,
+                width: videoSource.width,
+                height: videoSource.height,
+                hasAudio: videoSource.hasAudio,
+                peaks: videoSource.peaks,
+                thumbnails: videoSource.thumbnails,
+                fileSizeBytes: videoSource.fileSizeBytes,
+                blob: videoSource.blob || null,
+                remoteUrl: videoSource.sourceType === 'social' ? videoSource.url : undefined,
+              }
+            : null,
+        image:
+          editorMode === 'image' && imageSource
+            ? {
+                id: imageSource.id,
+                name: imageSource.name,
+                sourceType: imageSource.sourceType,
+                width: imageSource.width,
+                height: imageSource.height,
+                fileSizeBytes: imageSource.fileSizeBytes,
+                blob: imageSource.blob || null,
+              }
+            : null,
         transform,
         logo,
         textLayers,
@@ -1332,6 +1538,7 @@ export default function App() {
         trimStart,
         trimEnd,
         exportOptions,
+        imageExportOptions,
       });
       setAutoSaveState(ok ? 'saved' : 'idle');
       if (ok) {
@@ -1342,7 +1549,11 @@ export default function App() {
       setAutoSaveState('idle');
     }
   }, [
+    editorMode,
     videoSource,
+    imageSource,
+    imageElement,
+    logoImage,
     projectId,
     projectTitle,
     transform,
@@ -1354,6 +1565,7 @@ export default function App() {
     trimStart,
     trimEnd,
     exportOptions,
+    imageExportOptions,
   ]);
 
   useEffect(() => {
@@ -1361,7 +1573,9 @@ export default function App() {
   }, [persistCurrentProject]);
 
   useEffect(() => {
-    if (!videoSource || isRestoringRef.current) return;
+    if (isRestoringRef.current) return;
+    if (editorMode === 'video' && !videoSource) return;
+    if (editorMode === 'image' && !imageSource) return;
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
       void persistCurrentProject();
@@ -1370,7 +1584,9 @@ export default function App() {
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     };
   }, [
+    editorMode,
     videoSource,
+    imageSource,
     transform,
     logo,
     textLayers,
@@ -1380,6 +1596,7 @@ export default function App() {
     trimStart,
     trimEnd,
     exportOptions,
+    imageExportOptions,
     persistCurrentProject,
   ]);
 
@@ -1410,8 +1627,26 @@ export default function App() {
       stopAllExtraAudio();
       isRestoringRef.current = true;
       try {
+        const recordKind: ProjectKind = record.kind || (record.image && !record.video ? 'image' : 'video');
         let nextVideo: VideoSource | null = null;
-        if (record.video) {
+        let nextImage: ImageSource | null = null;
+
+        if (recordKind === 'image') {
+          if (!record.image?.blob) {
+            showToast('error', 'La imagen original no está disponible localmente.');
+            return;
+          }
+          nextImage = {
+            id: record.image.id,
+            name: record.image.name,
+            url: URL.createObjectURL(record.image.blob),
+            width: record.image.width,
+            height: record.image.height,
+            sourceType: record.image.sourceType,
+            fileSizeBytes: record.image.fileSizeBytes,
+            blob: record.image.blob,
+          };
+        } else if (record.video) {
           const url = record.video.blob
             ? URL.createObjectURL(record.video.blob)
             : record.video.remoteUrl || '';
@@ -1438,29 +1673,31 @@ export default function App() {
         }
 
         const restoredTracks: ExtraAudioTrack[] = [];
-        for (const t of record.audioTracks || []) {
-          try {
-            const ab = await t.wavBlob.arrayBuffer();
-            const { buffer, peaks } = await decodeAudioFromArrayBuffer(ab);
-            restoredTracks.push({
-              id: t.id,
-              name: t.name,
-              sourceType: t.sourceType,
-              objectUrl: URL.createObjectURL(t.wavBlob),
-              duration: buffer.duration,
-              buffer,
-              peaks: t.peaks?.length ? t.peaks : peaks,
-              volume: t.volume,
-              muted: t.muted,
-              loop: t.loop,
-              offsetSec: t.offsetSec,
-              trimStartSec: t.trimStartSec,
-              trimEndSec: t.trimEndSec,
-              fadeInSec: t.fadeInSec,
-              fadeOutSec: t.fadeOutSec,
-            });
-          } catch {
-            // Skip unreadable track
+        if (recordKind === 'video') {
+          for (const t of record.audioTracks || []) {
+            try {
+              const ab = await t.wavBlob.arrayBuffer();
+              const { buffer, peaks } = await decodeAudioFromArrayBuffer(ab);
+              restoredTracks.push({
+                id: t.id,
+                name: t.name,
+                sourceType: t.sourceType,
+                objectUrl: URL.createObjectURL(t.wavBlob),
+                duration: buffer.duration,
+                buffer,
+                peaks: t.peaks?.length ? t.peaks : peaks,
+                volume: t.volume,
+                muted: t.muted,
+                loop: t.loop,
+                offsetSec: t.offsetSec,
+                trimStartSec: t.trimStartSec,
+                trimEndSec: t.trimEndSec,
+                fadeInSec: t.fadeInSec,
+                fadeOutSec: t.fadeOutSec,
+              });
+            } catch {
+              // Skip unreadable track
+            }
           }
         }
 
@@ -1470,11 +1707,15 @@ export default function App() {
           crop: { ...INITIAL_VIDEO_TRANSFORM.crop, ...(record.transform?.crop || {}) },
           adjustments: { ...INITIAL_VIDEO_TRANSFORM.adjustments, ...(record.transform?.adjustments || {}) },
           autoTrack: { ...INITIAL_AUTO_TRACK, ...(record.transform?.autoTrack || {}) },
+          frameBorder: { ...INITIAL_FRAME_BORDER, ...(record.transform?.frameBorder || {}) },
         };
 
         setProjectId(record.id);
         setProjectTitle(record.title);
+        setEditorMode(recordKind);
+        setAppView('editor');
         setVideoSource(nextVideo);
+        setImageSource(nextImage);
         setTransform(mergedTransform);
         setPlaybackRate(mergedTransform.playbackSpeed || 1);
         setLogo(record.logo || preferencesToLogoConfig(initialDefaultsRef.current));
@@ -1487,6 +1728,8 @@ export default function App() {
         setTrimEnd(record.trimEnd || nextVideo?.duration || 0);
         setCurrentTime(record.trimStart || 0);
         setExportOptions(record.exportOptions || { resolution: '1080p', fps: 30, bitrateMbps: 8 });
+        setImageExportOptions(record.imageExportOptions || INITIAL_IMAGE_EXPORT_OPTIONS);
+        setActiveTab((cur) => (recordKind === 'image' && (cur === 'audio' || cur === 'cover') ? 'format' : cur));
         setSelectedLayer('video');
         clearHistory();
         setAutoSaveState('saved');
@@ -1646,6 +1889,74 @@ export default function App() {
     showToast('success', outcome.message);
   }, [exportResult, showToast]);
 
+  const handleExportImage = useCallback(async () => {
+    if (!imageElement || !imageSource) return;
+    try {
+      const result = await exportComposedImage({
+        image: imageElement,
+        logoImage,
+        transform,
+        logo,
+        textLayers,
+        options: imageExportOptions,
+      });
+      if (!result) {
+        showToast('error', 'No se pudo exportar la imagen.');
+        return;
+      }
+      const baseName = (projectTitle || imageSource.name).replace(/\.[^/.]+$/, '');
+      const aspectTag = transform.aspectRatio.replace(':', 'x');
+      const filename = `${baseName}_${aspectTag}.${result.extension}`;
+      const galleryOutcome = await saveExportToGalleryAuto(result.blob, filename);
+      const previewUrl = URL.createObjectURL(result.blob);
+      setExportResult({
+        kind: 'image',
+        blob: result.blob,
+        filename,
+        extension: result.extension,
+        mimeType: result.mimeType,
+        durationSec: 0,
+        resolution: '1080p',
+        width: result.width,
+        height: result.height,
+        savedToGallery: galleryOutcome.savedToGallery,
+        galleryMessage: galleryOutcome.message,
+        previewUrl,
+      });
+      showToast('success', galleryOutcome.message);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'No se pudo exportar la imagen.');
+    }
+  }, [imageElement, imageSource, logoImage, transform, logo, textLayers, imageExportOptions, projectTitle, showToast]);
+
+  const handleGoHome = useCallback(async () => {
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+      stopAllExtraAudio();
+    }
+    await saveNowRef.current();
+    setProjectsList(await listSavedProjects());
+    setAppView('home');
+  }, [stopAllExtraAudio]);
+
+  const handleQuickTrim = useCallback(
+    (seconds: number | null) => {
+      if (!videoSource) return;
+      if (seconds === null) {
+        setTrimStart(0);
+        setTrimEnd(videoSource.duration);
+        showToast('info', 'Recorte restablecido a todo el video.');
+      } else {
+        const end = Math.min(videoSource.duration, currentTime + seconds);
+        const start = Math.max(0, end - seconds);
+        setTrimStart(start);
+        setTrimEnd(end);
+        showToast('success', `Clip recortado a ${Math.round(end - start)} s.`);
+      }
+    },
+    [videoSource, currentTime, showToast],
+  );
+
   const handleExportFrame = useCallback(() => {
     if (!videoSource) return;
     const blob = exportFrameAsPng(
@@ -1720,6 +2031,10 @@ export default function App() {
     trimEnd,
   ]);
 
+  const hasActiveMedia = editorMode === 'image' ? Boolean(imageSource) : Boolean(videoSource);
+  const activeMediaName =
+    projectTitle || (editorMode === 'image' ? imageSource?.name : videoSource?.name) || '';
+
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-[#0B0C0F] text-[#F1F3F5] overflow-hidden">
       <video ref={videoRef} crossOrigin="anonymous" playsInline preload="auto" className="hidden" />
@@ -1736,71 +2051,294 @@ export default function App() {
         }}
       />
 
-      <TopBar
-        hasVideo={Boolean(videoSource)}
-        videoName={projectTitle || videoSource?.name || ''}
-        aspectRatio={transform.aspectRatio}
-        projectCount={projectsList.length}
-        autoSaveState={autoSaveState}
-        canUndo={historyMeta.canUndo}
-        canRedo={historyMeta.canRedo}
-        updateState={
-          updateStatus === 'downloading'
-            ? 'downloading'
-            : updateStatus === 'ready' || updateStatus === 'needs-permission'
-              ? 'ready'
-              : updateStatus === 'available'
-                ? 'available'
-                : 'none'
-        }
-        onOpenUpdates={() => {
-          setIsUpdateModalOpen(true);
-          if (updateStatus === 'idle') {
-            void checkForUpdates(true);
-          }
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleUploadImageFile(file);
+          e.target.value = '';
         }}
-        onOpenProjects={() => {
-          listSavedProjects().then(setProjectsList);
-          setIsProjectsModalOpen(true);
-        }}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onOpenUpload={() => fileInputRef.current?.click()}
-        onOpenSocialImport={() => setIsSocialModalOpen(true)}
-        onResetProject={handleResetProject}
-        onOpenExport={() => {
-          setActiveTab('export');
-          setMobileSheetOpen(true);
-        }}
-        isExporting={isExporting}
       />
 
-      {/* Non-intrusive ready-to-install banner inside Android APK */}
-      {(updateStatus === 'ready' || updateStatus === 'needs-permission') &&
-        latestRelease &&
-        !isUpdateModalOpen && (
-          <div className="shrink-0 px-3 sm:px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-emerald-200 truncate">
-              Actualización v{latestRelease.versionName} descargada y lista
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleInstallUpdate}
-                className="px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
-              >
-                Instalar
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsUpdateModalOpen(true)}
-                className="text-xs text-emerald-200/80 hover:text-white cursor-pointer whitespace-nowrap"
-              >
-                Ver
-              </button>
-            </div>
+      {appView === 'home' ? (
+        <div className="flex-1 overflow-y-auto studio-scroll">
+          <HomeHub
+            projects={projectsList}
+            currentProjectId={hasActiveMedia ? projectId : null}
+            updateState={
+              updateStatus === 'downloading'
+                ? 'downloading'
+                : updateStatus === 'ready' || updateStatus === 'needs-permission'
+                  ? 'ready'
+                  : updateStatus === 'available'
+                    ? 'available'
+                    : updateStatus === 'checking'
+                      ? 'checking'
+                      : 'idle'
+            }
+            onStartVideoUpload={() => fileInputRef.current?.click()}
+            onStartImageUpload={() => imageInputRef.current?.click()}
+            onOpenSocialImport={() => {
+              setEditorMode('video');
+              setIsSocialModalOpen(true);
+            }}
+            onTryDemoVideo={() => void handleLoadSampleVideo()}
+            onTryDemoImage={() => void handleLoadSampleImage()}
+            onOpenProject={(id) => void handleOpenProject(id)}
+            onRenameProject={(id, title) => void handleRenameProject(id, title)}
+            onDuplicateProject={(id) => void handleDuplicateProject(id)}
+            onDeleteProject={(id) => void handleDeleteProject(id)}
+            onOpenUpdater={() => {
+              setIsUpdateModalOpen(true);
+              if (updateStatus === 'idle') {
+                void checkForUpdates(true);
+              }
+            }}
+            hasActiveSession={hasActiveMedia}
+            activeSessionKind={editorMode}
+            onReturnToEditor={() => setAppView('editor')}
+          />
+        </div>
+      ) : (
+        <>
+          <TopBar
+            mode={editorMode}
+            hasVideo={hasActiveMedia}
+            videoName={activeMediaName}
+            aspectRatio={transform.aspectRatio}
+            projectCount={projectsList.length}
+            autoSaveState={autoSaveState}
+            canUndo={historyMeta.canUndo}
+            canRedo={historyMeta.canRedo}
+            updateState={
+              updateStatus === 'downloading'
+                ? 'downloading'
+                : updateStatus === 'ready' || updateStatus === 'needs-permission'
+                  ? 'ready'
+                  : updateStatus === 'available'
+                    ? 'available'
+                    : 'none'
+            }
+            onGoHome={() => void handleGoHome()}
+            onOpenUpdates={() => {
+              setIsUpdateModalOpen(true);
+              if (updateStatus === 'idle') {
+                void checkForUpdates(true);
+              }
+            }}
+            onOpenProjects={() => {
+              listSavedProjects().then(setProjectsList);
+              setIsProjectsModalOpen(true);
+            }}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onOpenUpload={() =>
+              editorMode === 'image' ? imageInputRef.current?.click() : fileInputRef.current?.click()
+            }
+            onOpenSocialImport={() => setIsSocialModalOpen(true)}
+            onResetProject={handleResetProject}
+            onOpenExport={() => {
+              setActiveTab('export');
+              setMobileSheetOpen(true);
+            }}
+            isExporting={isExporting}
+          />
+
+          {/* Non-intrusive ready-to-install banner inside Android APK */}
+          {(updateStatus === 'ready' || updateStatus === 'needs-permission') &&
+            latestRelease &&
+            !isUpdateModalOpen && (
+              <div className="shrink-0 px-3 sm:px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-emerald-200 truncate">
+                  Actualización v{latestRelease.versionName} descargada y lista
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleInstallUpdate}
+                    className="px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Instalar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsUpdateModalOpen(true)}
+                    className="text-xs text-emerald-200/80 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Ver
+                  </button>
+                </div>
+              </div>
+            )}
+
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            <main className="flex-1 min-w-0 min-h-0 flex flex-col">
+              <CanvasPreview
+                mode={editorMode}
+                videoRef={videoRef}
+                imageElement={imageElement}
+                logoImage={logoImage}
+                hasVideo={Boolean(videoSource)}
+                isLoadingSample={isLoadingSample}
+                transform={transform}
+                logo={logo}
+                textLayers={textLayers}
+                currentTime={currentTime}
+                duration={videoSource?.duration || 0}
+                selectedLayer={selectedLayer}
+                onSelectLayer={setSelectedLayer}
+                onTransformChange={updateTransformWithHistory}
+                onLogoChange={updateLogoWithHistory}
+                onUpdateText={handleUpdateText}
+                onUploadFile={handleUploadVideoFile}
+                onUploadImageFile={handleUploadImageFile}
+                onOpenUpload={() =>
+                  editorMode === 'image' ? imageInputRef.current?.click() : fileInputRef.current?.click()
+                }
+                onOpenSocialImport={() => setIsSocialModalOpen(true)}
+                onLoadSample={handleLoadSampleVideo}
+                onLoadSampleImage={handleLoadSampleImage}
+              />
+
+              {editorMode === 'video' && (
+                <TimelinePanel
+                  hasVideo={Boolean(videoSource)}
+                  duration={videoSource?.duration || 0}
+                  currentTime={currentTime}
+                  isPlaying={isPlaying}
+                  loopPreview={loopPreview}
+                  playbackRate={playbackRate}
+                  trimStart={trimStart}
+                  trimEnd={trimEnd}
+                  thumbnails={videoSource?.thumbnails || []}
+                  originalPeaks={videoSource?.peaks || []}
+                  originalAudio={originalAudio}
+                  videoHasAudio={videoSource?.hasAudio ?? true}
+                  audioTracks={audioTracks}
+                  selectedAudioId={selectedAudioId}
+                  logo={logo}
+                  cover={cover}
+                  onSeek={handleSeek}
+                  onTogglePlay={handleTogglePlay}
+                  onToggleLoop={() => setLoopPreview((v) => !v)}
+                  onPlaybackRateChange={(spd) => {
+                    setPlaybackRate(spd);
+                    setTransform((prev) => ({ ...prev, playbackSpeed: spd }));
+                  }}
+                  onTrimChange={(s, e) => {
+                    setTrimStart(s);
+                    setTrimEnd(e);
+                  }}
+                  onSelectAudioTrack={setSelectedAudioId}
+                  onDetachOriginalAudio={handleDetachOriginalAudio}
+                  onSplitSelectedAudio={handleSplitSelectedAudio}
+                  onAudioTrackChange={handleAudioTrackChange}
+                  onToggleMuteOriginal={() => setOriginalAudio((prev) => ({ ...prev, muted: !prev.muted }))}
+                  onToggleMuteTrack={(id) => {
+                    const target = audioTracks.find((t) => t.id === id);
+                    if (target) handleAudioTrackChange(id, { muted: !target.muted });
+                  }}
+                />
+              )}
+            </main>
+
+            <InspectorPanel
+              mode={editorMode}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              mobileSheetOpen={mobileSheetOpen}
+              onMobileSheetToggle={setMobileSheetOpen}
+              hasVideo={hasActiveMedia}
+              duration={videoSource?.duration || 0}
+              currentTime={currentTime}
+              trimStart={trimStart}
+              trimEnd={trimEnd}
+              thumbnails={videoSource?.thumbnails || []}
+              transform={transform}
+              onTransformChange={updateTransformWithHistory}
+              onCropChange={(patch) => {
+                recordHistorySnapshot(false);
+                setTransform((prev) => ({ ...prev, crop: { ...prev.crop, ...patch } }));
+              }}
+              onAdjustmentsChange={(patch) => {
+                recordHistorySnapshot(false);
+                setTransform((prev) => ({ ...prev, adjustments: { ...prev.adjustments, ...patch } }));
+              }}
+              onResetTransform={() => {
+                recordHistorySnapshot(true);
+                setTransform((prev) => ({
+                  ...prev,
+                  zoom: 1,
+                  panX: 0,
+                  panY: 0,
+                  rotation: 0,
+                  flipH: false,
+                  flipV: false,
+                  crop: { top: 0, bottom: 0, left: 0, right: 0 },
+                }));
+              }}
+              logo={logo}
+              onLogoChange={updateLogoWithHistory}
+              onUploadLogo={handleUploadLogo}
+              onRestoreFactoryLogo={handleRestoreFactoryLogo}
+              originalAudio={originalAudio}
+              onOriginalAudioChange={(patch) => setOriginalAudio((prev) => ({ ...prev, ...patch }))}
+              videoHasAudio={videoSource?.hasAudio ?? true}
+              audioTracks={audioTracks}
+              selectedAudioId={selectedAudioId}
+              onSelectAudioTrack={setSelectedAudioId}
+              isProcessingAudio={isProcessingAudio}
+              audioError={audioError}
+              onDetachOriginalAudio={handleDetachOriginalAudio}
+              onSplitSelectedAudio={handleSplitSelectedAudio}
+              onUploadExtraAudio={handleUploadExtraAudio}
+              onExtractAudioFromVideoFile={handleExtractAudioFromVideoFile}
+              onAudioTrackChange={handleAudioTrackChange}
+              onRemoveAudioTrack={handleRemoveAudioTrack}
+              onDownloadAudioTrackWav={handleDownloadAudioTrackWav}
+              cover={cover}
+              onCoverChange={(patch) => setCover((prev) => ({ ...prev, ...patch }))}
+              onCaptureCoverAtTime={handleCaptureCoverAtTime}
+              onDownloadCover={handleDownloadCover}
+              onClearCover={() => setCover(INITIAL_COVER_CONFIG)}
+              onSeek={handleSeek}
+              onSaveDefaults={handleSaveDefaults}
+              onResetFactoryDefaults={handleResetFactoryDefaults}
+              defaultsSavedNotice={defaultsSavedNotice}
+              exportOptions={exportOptions}
+              onExportOptionsChange={(patch) => setExportOptions((prev) => ({ ...prev, ...patch }))}
+              isExporting={isExporting}
+              exportProgress={exportProgress}
+              exportStatus={exportStatus}
+              onStartExport={handleStartExport}
+              onCancelExport={() => exportAbortRef.current?.abort()}
+              onExportFrame={handleExportFrame}
+              textLayers={textLayers}
+              selectedTextId={selectedTextId}
+              onSelectText={(id) => setSelectedLayer(id ? { kind: 'text', id } : 'video')}
+              onAddText={handleAddText}
+              onUpdateText={handleUpdateText}
+              onDuplicateText={handleDuplicateText}
+              onRemoveText={handleRemoveText}
+              isAnalyzingTrack={isAnalyzingTrack}
+              autoTrackProgress={autoTrackProgress}
+              onAnalyzeAutoTrack={handleAnalyzeAutoTrack}
+              onCancelAutoTrack={() => autoTrackAbortRef.current?.abort()}
+              onToggleAutoTrack={handleToggleAutoTrack}
+              imageExportOptions={imageExportOptions}
+              onImageExportOptionsChange={(patch) =>
+                setImageExportOptions((prev) => ({ ...prev, ...patch }))
+              }
+              onExportImage={() => void handleExportImage()}
+              onEditFrameAsImage={() => void handleEditCurrentFrameAsImage()}
+              onQuickTrim={handleQuickTrim}
+            />
           </div>
-        )}
+        </>
+      )}
 
       {toast && (
         <div
@@ -1830,154 +2368,6 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col">
-          <CanvasPreview
-            videoRef={videoRef}
-            logoImage={logoImage}
-            hasVideo={Boolean(videoSource)}
-            isLoadingSample={isLoadingSample}
-            transform={transform}
-            logo={logo}
-            textLayers={textLayers}
-            currentTime={currentTime}
-            duration={videoSource?.duration || 0}
-            selectedLayer={selectedLayer}
-            onSelectLayer={setSelectedLayer}
-            onTransformChange={updateTransformWithHistory}
-            onLogoChange={updateLogoWithHistory}
-            onUpdateText={handleUpdateText}
-            onUploadFile={handleUploadVideoFile}
-            onOpenUpload={() => fileInputRef.current?.click()}
-            onOpenSocialImport={() => setIsSocialModalOpen(true)}
-            onLoadSample={handleLoadSampleVideo}
-          />
-
-          <TimelinePanel
-            hasVideo={Boolean(videoSource)}
-            duration={videoSource?.duration || 0}
-            currentTime={currentTime}
-            isPlaying={isPlaying}
-            loopPreview={loopPreview}
-            playbackRate={playbackRate}
-            trimStart={trimStart}
-            trimEnd={trimEnd}
-            thumbnails={videoSource?.thumbnails || []}
-            originalPeaks={videoSource?.peaks || []}
-            originalAudio={originalAudio}
-            videoHasAudio={videoSource?.hasAudio ?? true}
-            audioTracks={audioTracks}
-            selectedAudioId={selectedAudioId}
-            logo={logo}
-            cover={cover}
-            onSeek={handleSeek}
-            onTogglePlay={handleTogglePlay}
-            onToggleLoop={() => setLoopPreview((v) => !v)}
-            onPlaybackRateChange={(spd) => {
-              setPlaybackRate(spd);
-              setTransform((prev) => ({ ...prev, playbackSpeed: spd }));
-            }}
-            onTrimChange={(s, e) => {
-              setTrimStart(s);
-              setTrimEnd(e);
-            }}
-            onSelectAudioTrack={setSelectedAudioId}
-            onDetachOriginalAudio={handleDetachOriginalAudio}
-            onSplitSelectedAudio={handleSplitSelectedAudio}
-            onAudioTrackChange={handleAudioTrackChange}
-            onToggleMuteOriginal={() => setOriginalAudio((prev) => ({ ...prev, muted: !prev.muted }))}
-            onToggleMuteTrack={(id) => {
-              const target = audioTracks.find((t) => t.id === id);
-              if (target) handleAudioTrackChange(id, { muted: !target.muted });
-            }}
-          />
-        </main>
-
-        <InspectorPanel
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          mobileSheetOpen={mobileSheetOpen}
-          onMobileSheetToggle={setMobileSheetOpen}
-          hasVideo={Boolean(videoSource)}
-          duration={videoSource?.duration || 0}
-          currentTime={currentTime}
-          trimStart={trimStart}
-          trimEnd={trimEnd}
-          thumbnails={videoSource?.thumbnails || []}
-          transform={transform}
-          onTransformChange={updateTransformWithHistory}
-          onCropChange={(patch) => {
-            recordHistorySnapshot(false);
-            setTransform((prev) => ({ ...prev, crop: { ...prev.crop, ...patch } }));
-          }}
-          onAdjustmentsChange={(patch) => {
-            recordHistorySnapshot(false);
-            setTransform((prev) => ({ ...prev, adjustments: { ...prev.adjustments, ...patch } }));
-          }}
-          onResetTransform={() => {
-            recordHistorySnapshot(true);
-            setTransform((prev) => ({
-              ...prev,
-              zoom: 1,
-              panX: 0,
-              panY: 0,
-              rotation: 0,
-              flipH: false,
-              flipV: false,
-              crop: { top: 0, bottom: 0, left: 0, right: 0 },
-            }));
-          }}
-          logo={logo}
-          onLogoChange={updateLogoWithHistory}
-          onUploadLogo={handleUploadLogo}
-          onRestoreFactoryLogo={handleRestoreFactoryLogo}
-          originalAudio={originalAudio}
-          onOriginalAudioChange={(patch) => setOriginalAudio((prev) => ({ ...prev, ...patch }))}
-          videoHasAudio={videoSource?.hasAudio ?? true}
-          audioTracks={audioTracks}
-          selectedAudioId={selectedAudioId}
-          onSelectAudioTrack={setSelectedAudioId}
-          isProcessingAudio={isProcessingAudio}
-          audioError={audioError}
-          onDetachOriginalAudio={handleDetachOriginalAudio}
-          onSplitSelectedAudio={handleSplitSelectedAudio}
-          onUploadExtraAudio={handleUploadExtraAudio}
-          onExtractAudioFromVideoFile={handleExtractAudioFromVideoFile}
-          onAudioTrackChange={handleAudioTrackChange}
-          onRemoveAudioTrack={handleRemoveAudioTrack}
-          onDownloadAudioTrackWav={handleDownloadAudioTrackWav}
-          cover={cover}
-          onCoverChange={(patch) => setCover((prev) => ({ ...prev, ...patch }))}
-          onCaptureCoverAtTime={handleCaptureCoverAtTime}
-          onDownloadCover={handleDownloadCover}
-          onClearCover={() => setCover(INITIAL_COVER_CONFIG)}
-          onSeek={handleSeek}
-          onSaveDefaults={handleSaveDefaults}
-          onResetFactoryDefaults={handleResetFactoryDefaults}
-          defaultsSavedNotice={defaultsSavedNotice}
-          exportOptions={exportOptions}
-          onExportOptionsChange={(patch) => setExportOptions((prev) => ({ ...prev, ...patch }))}
-          isExporting={isExporting}
-          exportProgress={exportProgress}
-          exportStatus={exportStatus}
-          onStartExport={handleStartExport}
-          onCancelExport={() => exportAbortRef.current?.abort()}
-          onExportFrame={handleExportFrame}
-          textLayers={textLayers}
-          selectedTextId={selectedTextId}
-          onSelectText={(id) => setSelectedLayer(id ? { kind: 'text', id } : 'video')}
-          onAddText={handleAddText}
-          onUpdateText={handleUpdateText}
-          onDuplicateText={handleDuplicateText}
-          onRemoveText={handleRemoveText}
-          isAnalyzingTrack={isAnalyzingTrack}
-          autoTrackProgress={autoTrackProgress}
-          onAnalyzeAutoTrack={handleAnalyzeAutoTrack}
-          onCancelAutoTrack={() => autoTrackAbortRef.current?.abort()}
-          onToggleAutoTrack={handleToggleAutoTrack}
-        />
-      </div>
-
       <SocialImportModal
         isOpen={isSocialModalOpen}
         initialUrl={sharedSocialUrl}
@@ -1992,7 +2382,7 @@ export default function App() {
       <ProjectsModal
         isOpen={isProjectsModalOpen}
         projects={projectsList}
-        activeProjectId={videoSource ? projectId : null}
+        activeProjectId={hasActiveMedia ? projectId : null}
         onClose={() => setIsProjectsModalOpen(false)}
         onNewProject={handleResetProject}
         onOpenProject={handleOpenProject}

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link2, Loader2, PlaySquare, Upload } from 'lucide-react';
-import { getPresetById, LogoConfig, SelectedLayer, TextLayer, VideoTransform } from '../types/editor';
+import { Image as ImageIcon, Link2, Loader2, PlaySquare, Sparkles, Upload } from 'lucide-react';
+import { getPresetById, LogoConfig, ProjectKind, SelectedLayer, TextLayer, VideoTransform } from '../types/editor';
 import { getLogoBoundingBox, getTextBoundingBox, renderCompositionFrame } from '../utils/canvasRenderer';
 
 interface CanvasPreviewProps {
+  mode?: ProjectKind;
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  imageElement?: HTMLImageElement | null;
   logoImage: HTMLImageElement | null;
   hasVideo: boolean;
   isLoadingSample: boolean;
@@ -19,15 +21,19 @@ interface CanvasPreviewProps {
   onLogoChange: (patch: Partial<LogoConfig>) => void;
   onUpdateText: (id: string, patch: Partial<TextLayer>) => void;
   onUploadFile: (file: File) => void;
+  onUploadImageFile?: (file: File) => void;
   onOpenUpload: () => void;
   onOpenSocialImport: () => void;
   onLoadSample: () => void;
+  onLoadSampleImage?: () => void;
 }
 
 type DragMode = 'video-pan' | 'logo-move' | 'logo-resize' | 'text-move' | 'text-resize' | null;
 
 export function CanvasPreview({
+  mode = 'video',
   videoRef,
+  imageElement = null,
   logoImage,
   hasVideo,
   isLoadingSample,
@@ -42,10 +48,14 @@ export function CanvasPreview({
   onLogoChange,
   onUpdateText,
   onUploadFile,
+  onUploadImageFile,
   onOpenUpload,
   onOpenSocialImport,
   onLoadSample,
+  onLoadSampleImage,
 }: CanvasPreviewProps) {
+  const isImageMode = mode === 'image';
+  const hasMedia = isImageMode ? Boolean(imageElement) : hasVideo;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 400, h: 711 });
@@ -115,21 +125,22 @@ export function CanvasPreview({
       ctx,
       canvasWidth: cw,
       canvasHeight: ch,
-      video: hasVideo ? videoRef.current : null,
+      video: !isImageMode && hasVideo ? videoRef.current : null,
+      image: isImageMode ? imageElement : null,
       logoImage,
       transform,
       logo,
       textLayers,
-      currentTime,
-      duration,
-      showGuides: hasVideo,
-      selectedLayer: hasVideo ? selectedLayer : null,
+      currentTime: isImageMode ? 0 : currentTime,
+      duration: isImageMode ? 0 : duration,
+      showGuides: hasMedia,
+      selectedLayer: hasMedia ? selectedLayer : null,
       isDragging: Boolean(dragMode),
     });
-  }, [stageSize, hasVideo, videoRef, logoImage, transform, logo, textLayers, currentTime, duration, selectedLayer, dragMode]);
+  }, [stageSize, isImageMode, hasVideo, hasMedia, videoRef, imageElement, logoImage, transform, logo, textLayers, currentTime, duration, selectedLayer, dragMode]);
 
   useEffect(() => {
-    if (!hasVideo) {
+    if (!hasVideo || isImageMode) {
       renderNow();
       return;
     }
@@ -140,7 +151,7 @@ export function CanvasPreview({
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [hasVideo, renderNow]);
+  }, [hasVideo, isImageMode, renderNow]);
 
   // Redraw immediately once Google Fonts finish loading so custom typography renders crisply
   useEffect(() => {
@@ -265,7 +276,7 @@ export function CanvasPreview({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!hasVideo) return;
+    if (!hasMedia) return;
     const { px, py, cw, ch } = getPointerCanvasNorm(e.clientX, e.clientY);
     const canvasRect = canvasRef.current?.getBoundingClientRect();
     if (!canvasRect) return;
@@ -425,7 +436,7 @@ export function CanvasPreview({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!hasVideo) return;
+    if (!hasMedia) return;
     e.preventDefault();
     const delta = -e.deltaY * 0.0012;
     const nextZoom = Math.max(0.5, Math.min(3, Number((transform.zoom + delta).toFixed(3))));
@@ -436,8 +447,13 @@ export function CanvasPreview({
     e.preventDefault();
     setIsFileDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('video/')) {
+    if (!file) return;
+    if (isImageMode && file.type.startsWith('image/') && onUploadImageFile) {
+      onUploadImageFile(file);
+    } else if (!isImageMode && file.type.startsWith('video/')) {
       onUploadFile(file);
+    } else if (file.type.startsWith('image/') && onUploadImageFile) {
+      onUploadImageFile(file);
     }
   };
 
@@ -467,12 +483,12 @@ export function CanvasPreview({
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
           className={`block w-full h-full touch-none ${
-            hasVideo ? (dragMode ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
+            hasMedia ? (dragMode ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
           }`}
         />
 
         {/* Clean empty state sitting inside the real default-format frame with live default PNG logo */}
-        {!hasVideo && (
+        {!hasMedia && (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-black/30 via-black/65 to-black/80">
             <div className="max-w-[260px] space-y-4">
               <div className="space-y-1.5">
@@ -480,10 +496,12 @@ export function CanvasPreview({
                   Formato {preset.id} · {preset.width}×{preset.height}
                 </p>
                 <h1 className="text-lg font-semibold text-white leading-snug text-balance">
-                  Sube tu video y edita al instante
+                  {isImageMode ? 'Sube tu imagen y diseña al instante' : 'Sube tu video y edita al instante'}
                 </h1>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Se autoencuadra al formato seleccionado con tu logo PNG transparente predeterminado listo.
+                  {isImageMode
+                    ? 'Aplica filtros, textos modernos, marcos redondeados y tu logo PNG transparente.'
+                    : 'Se autoencuadra al formato seleccionado con tu logo PNG transparente predeterminado listo.'}
                 </p>
               </div>
 
@@ -493,27 +511,34 @@ export function CanvasPreview({
                   onClick={onOpenUpload}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Upload className="w-4 h-4" />
-                  Subir video
+                  {isImageMode ? <ImageIcon className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
+                  {isImageMode ? 'Subir imagen' : 'Subir video'}
                 </button>
+                {!isImageMode && (
+                  <button
+                    type="button"
+                    onClick={onOpenSocialImport}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.08] hover:bg-white/[0.14] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Importar desde enlace
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onOpenSocialImport}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.08] hover:bg-white/[0.14] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  Importar desde enlace
-                </button>
-                <button
-                  type="button"
-                  onClick={onLoadSample}
+                  onClick={isImageMode && onLoadSampleImage ? onLoadSampleImage : onLoadSample}
                   disabled={isLoadingSample}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
                   {isLoadingSample ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Generando clip de prueba…
+                      {isImageMode ? 'Preparando lienzo…' : 'Generando clip de prueba…'}
+                    </>
+                  ) : isImageMode ? (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Probar con lienzo editorial
                     </>
                   ) : (
                     <>
@@ -532,14 +557,16 @@ export function CanvasPreview({
       {isFileDragOver && (
         <div className="absolute inset-4 rounded-xl border-2 border-dashed border-[#3B82F6] bg-[#0B0C0F]/85 flex flex-col items-center justify-center gap-2 pointer-events-none">
           <Upload className="w-8 h-8 text-[#3B82F6]" />
-          <p className="text-sm font-semibold text-white">Suelta tu video aquí para editarlo</p>
+          <p className="text-sm font-semibold text-white">
+            {isImageMode ? 'Suelta tu imagen aquí para editarla' : 'Suelta tu video aquí para editarlo'}
+          </p>
         </div>
       )}
 
       {/* Subtle canvas interaction hint */}
-      {hasVideo && (
+      {hasMedia && (
         <div className="hidden sm:block absolute bottom-3 left-1/2 -translate-x-1/2 pointer-events-none text-[11px] text-slate-400 bg-black/55 backdrop-blur-xs px-3 py-1 rounded-md border border-white/[0.08] whitespace-nowrap">
-          Arrastra el texto, logo o video · Esquinas para redimensionar · Rueda para zoom
+          Arrastra el texto, logo o {isImageMode ? 'imagen' : 'video'} · Esquinas para redimensionar · Rueda para zoom
         </div>
       )}
     </div>

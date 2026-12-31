@@ -18,6 +18,7 @@ export function ExportCompleteModal({
   onClose,
 }: ExportCompleteModalProps) {
   if (!result) return null;
+  const isImage = result.kind === 'image' || result.mimeType.startsWith('image/');
 
   return (
     <div
@@ -36,7 +37,7 @@ export function ExportCompleteModal({
             <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
             <div>
               <h2 id="export-complete-title" className="text-base font-semibold text-white">
-                ¡Video listo!
+                {isImage ? '¡Imagen lista!' : '¡Video listo!'}
               </h2>
               <p className="text-xs text-emerald-300/90 mt-0.5">{result.galleryMessage}</p>
             </div>
@@ -53,18 +54,28 @@ export function ExportCompleteModal({
 
         <div className="px-5">
           <div className="rounded-xl overflow-hidden bg-black border border-white/[0.08] aspect-video flex items-center justify-center">
-            <video
-              src={result.previewUrl}
-              controls
-              playsInline
-              className="w-full h-full object-contain"
-            />
+            {isImage ? (
+              <img
+                src={result.previewUrl}
+                alt={result.filename}
+                className="w-full h-full object-contain"
+              />
+            ) : (
+              <video
+                src={result.previewUrl}
+                controls
+                playsInline
+                className="w-full h-full object-contain"
+              />
+            )}
           </div>
 
           <div className="mt-3 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 px-0.5">
             <span className="truncate max-w-[180px] text-slate-300">{result.filename}</span>
             <span className="whitespace-nowrap shrink-0">
-              {result.resolution} · {formatTimeShort(result.durationSec)} · {formatFileSize(result.blob.size)}
+              {isImage && result.width && result.height
+                ? `${result.width}×${result.height} · ${result.extension.toUpperCase()} · ${formatFileSize(result.blob.size)}`
+                : `${result.resolution} · ${formatTimeShort(result.durationSec)} · ${formatFileSize(result.blob.size)}`}
             </span>
           </div>
         </div>
@@ -77,7 +88,7 @@ export function ExportCompleteModal({
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
           >
             <Share2 className="w-4 h-4" />
-            {isSharing ? 'Abriendo compartir…' : 'Compartir video'}
+            {isSharing ? 'Abriendo compartir…' : isImage ? 'Compartir imagen' : 'Compartir video'}
           </button>
 
           <div className="grid grid-cols-2 gap-2">

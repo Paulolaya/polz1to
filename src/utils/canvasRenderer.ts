@@ -21,6 +21,7 @@ export interface RenderFrameOptions {
   canvasWidth: number;
   canvasHeight: number;
   video: HTMLVideoElement | null;
+  image?: HTMLImageElement | null;
   logoImage: HTMLImageElement | null;
   transform: VideoTransform;
   logo: LogoConfig;
@@ -30,6 +31,32 @@ export interface RenderFrameOptions {
   showGuides?: boolean;
   selectedLayer?: SelectedLayer;
   isDragging?: boolean;
+}
+
+// Cached deterministic film grain tile so grain renders cheaply at 60fps
+let cachedGrainCanvas: HTMLCanvasElement | null = null;
+function getGrainTile(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedGrainCanvas) return cachedGrainCanvas;
+  const size = 160;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const gctx = c.getContext('2d');
+  if (!gctx) return null;
+  const img = gctx.createImageData(size, size);
+  let seed = 1337;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    const v = (seed & 255);
+    img.data[i] = v;
+    img.data[i + 1] = v;
+    img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  gctx.putImageData(img, 0, 0);
+  cachedGrainCanvas = c;
+  return c;
 }
 
 export function getLogoBoundingBox(
@@ -330,6 +357,7 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
     canvasWidth: cw,
     canvasHeight: ch,
     video,
+    image = null,
     logoImage,
     transform,
     logo,
@@ -344,16 +372,37 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
   ctx.save();
   ctx.clearRect(0, 0, cw, ch);
 
-  // Fill base background
-  ctx.fillStyle = transform.bgColor || '#000000';
+  const frameBorder = transform.frameBorder;
+  const hasFrame = Boolean(frameBorder?.enabled && (frameBorder.width > 0 || frameBorder.radius > 0));
+  const scaleRef = cw / 1080;
+  const borderW = hasFrame && frameBorder ? Math.max(0, frameBorder.width * scaleRef) : 0;
+  const borderR = hasFrame && frameBorder ? Math.max(0, frameBorder.radius * scaleRef) : 0;
+
+  // Fill base background (shows around rounded border or letterbox)
+  ctx.fillStyle = hasFrame && frameBorder ? frameBorder.color || '#FFFFFF' : transform.bgColor || '#000000';
   ctx.fillRect(0, 0, cw, ch);
 
+  // Clip inner media region if rounded frame border is enabled
+  if (hasFrame && (borderW > 0 || borderR > 0)) {
+    ctx.save();
+    drawRoundedRect(ctx, borderW, borderW, Math.max(1, cw - borderW * 2), Math.max(1, ch - borderW * 2), Math.max(0, borderR - borderW * 0.35));
+    ctx.clip();
+    ctx.fillStyle = transform.bgColor || '#000000';
+    ctx.fillRect(0, 0, cw, ch);
+  }
+
   const hasVideoFrame = video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+  const hasImageFrame = !hasVideoFrame && image && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0;
+  const mediaSource = hasVideoFrame ? video : hasImageFrame ? image : null;
+  const vw = hasVideoFrame && video ? video.videoWidth : hasImageFrame && image ? image.naturalWidth : 0;
+  const vh = hasVideoFrame && video ? video.videoHeight : hasImageFrame && image ? image.naturalHeight : 0;
 
-  if (hasVideoFrame && video) {
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
+  const adj = transform.adjustments;
+  const exposurePct = 100 + (adj.exposure || 0) * 0.8;
+  const effBrightness = Math.max(25, Math.min(200, (adj.brightness * exposurePct) / 100));
+  const blurAdjPx = adj.blur && adj.blur > 0 ? Math.max(0, adj.blur * scaleRef) : 0;
 
+  if (mediaSource && vw > 0 && vh > 0) {
     // Source crop rectangle
     const cropLeft = Math.max(0, Math.min(45, transform.crop.left)) / 100;
     const cropRight = Math.max(0, Math.min(45, transform.crop.right)) / 100;
@@ -367,7 +416,15 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
     const srcAspect = sw / sh;
     const dstAspect = cw / ch;
 
-    const filterStr = `brightness(${transform.adjustments.brightness}%) contrast(${transform.adjustments.contrast}%) saturate(${transform.adjustments.saturation}%)`;
+    const filterParts = [
+      `brightness(${effBrightness.toFixed(1)}%)`,
+      `contrast(${adj.contrast}%)`,
+      `saturate(${adj.saturation}%)`,
+    ];
+    if (blurAdjPx > 0.2) {
+      filterParts.push(`blur(${blurAdjPx.toFixed(1)}px)`);
+    }
+    const filterStr = filterParts.join(' ');
 
     // Blurred full-bleed background mode
     if (transform.autoFrameMode === 'blur') {
@@ -390,11 +447,11 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
       if (transform.flipH || transform.flipV) {
         ctx.scale(transform.flipH ? -1 : 1, transform.flipV ? -1 : 1);
       }
-      ctx.drawImage(video, sx, sy, sw, sh, -bw / 2, -bh / 2, bw, bh);
+      ctx.drawImage(mediaSource, sx, sy, sw, sh, -bw / 2, -bh / 2, bw, bh);
       ctx.restore();
     }
 
-    // Main foreground video size based on auto-frame mode
+    // Main foreground media size based on auto-frame mode
     let dw = cw;
     let dh = ch;
     if (transform.autoFrameMode === 'cover') {
@@ -422,7 +479,7 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
     let offsetX = transform.panX * (cw * 0.65);
     let offsetY = transform.panY * (ch * 0.65);
 
-    if (transform.autoTrack?.enabled && transform.autoTrack.keyframes.length > 0) {
+    if (hasVideoFrame && transform.autoTrack?.enabled && transform.autoTrack.keyframes.length > 0) {
       const autoOffset = computeAutoTrackPixelOffset(
         transform.autoTrack,
         currentTime,
@@ -451,7 +508,66 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
     if (transform.flipH || transform.flipV) {
       ctx.scale(transform.flipH ? -1 : 1, transform.flipV ? -1 : 1);
     }
-    ctx.drawImage(video, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+    ctx.drawImage(mediaSource, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
+
+    // Extended color grading: Warmth / Temperature tint
+    const warmth = adj.warmth || 0;
+    if (Math.abs(warmth) > 0.5) {
+      ctx.save();
+      const alpha = Math.min(0.28, (Math.abs(warmth) / 50) * 0.24);
+      ctx.globalCompositeOperation = warmth > 0 ? 'soft-light' : 'color';
+      ctx.fillStyle = warmth > 0 ? `rgba(255, 166, 86, ${alpha})` : `rgba(88, 168, 255, ${alpha})`;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.restore();
+    }
+
+    // Extended color grading: Film Fade (lifted blacks)
+    const fade = adj.fade || 0;
+    if (fade > 0.5) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighten';
+      ctx.fillStyle = `rgba(38, 40, 48, ${Math.min(0.55, (fade / 100) * 0.52)})`;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.restore();
+    }
+
+    // Extended color grading: Radial Vignette
+    const vignette = adj.vignette || 0;
+    if (vignette > 0.5) {
+      ctx.save();
+      const maxDim = Math.max(cw, ch);
+      const grad = ctx.createRadialGradient(cw / 2, ch / 2, maxDim * 0.2, cw / 2, ch / 2, maxDim * 0.72);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.82, (vignette / 100) * 0.78)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.restore();
+    }
+
+    // Extended color grading: Cinematic Film Grain
+    const grain = adj.grain || 0;
+    if (grain > 0.5) {
+      const tile = getGrainTile();
+      if (tile) {
+        const pattern = ctx.createPattern(tile, 'repeat');
+        if (pattern) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'overlay';
+          ctx.globalAlpha = Math.min(0.32, (grain / 60) * 0.26);
+          const ox = hasVideoFrame ? ((Math.floor(currentTime * 12) * 37) % 160) : 0;
+          const oy = hasVideoFrame ? ((Math.floor(currentTime * 12) * 53) % 160) : 0;
+          ctx.translate(-ox, -oy);
+          ctx.fillStyle = pattern;
+          ctx.fillRect(ox, oy, cw + 160, ch + 160);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  // Restore clip if frame border is active
+  if (hasFrame && (borderW > 0 || borderR > 0)) {
     ctx.restore();
   }
 
@@ -480,6 +596,37 @@ export function renderCompositionFrame(opts: RenderFrameOptions): LogoBoundingBo
     ctx.moveTo(0, ch / 2);
     ctx.lineTo(cw, ch / 2);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Preview-only Reels/TikTok/Shorts safe-zone guide overlay (never exported)
+  if (showGuides && transform.showSafeZones) {
+    ctx.save();
+    const lw = Math.max(1, cw / 520);
+    const padX = cw * 0.06;
+    const topSafe = ch * 0.11;
+    const bottomSafe = ch * 0.2;
+    const rightRail = cw * 0.16;
+
+    // Shaded danger regions
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+    ctx.fillRect(0, 0, cw, topSafe);
+    ctx.fillRect(0, ch - bottomSafe, cw, bottomSafe);
+    ctx.fillRect(cw - rightRail, topSafe, rightRail, ch - topSafe - bottomSafe);
+
+    // Safe rectangle outline
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = lw;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(padX, topSafe, cw - padX - rightRail, ch - topSafe - bottomSafe);
+    ctx.setLineDash([]);
+
+    const labelPx = Math.max(11, Math.round(cw * 0.025));
+    ctx.font = `600 ${labelPx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('Zona segura', padX + 8, topSafe + 8);
     ctx.restore();
   }
 

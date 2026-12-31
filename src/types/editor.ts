@@ -1,3 +1,5 @@
+export type ProjectKind = 'video' | 'image';
+
 export type AspectRatioId = '9:16' | '4:5' | '3:4' | '1:1' | '16:9' | '4:3';
 
 export type AutoFrameMode = 'cover' | 'contain' | 'blur';
@@ -35,9 +37,25 @@ export interface VideoAdjustments {
   brightness: number; // 50..150 (%)
   contrast: number; // 50..150 (%)
   saturation: number; // 0..200 (%)
+  exposure?: number; // -50..50
+  warmth?: number; // -50..50 (cool..warm)
+  fade?: number; // 0..100 (lifted matte film fade)
+  vignette?: number; // 0..100
+  grain?: number; // 0..60 (film grain)
+  blur?: number; // 0..20 (px at 1080p ref)
 }
 
-export type ColorFilterPresetId = 'original' | 'cinema' | 'warm' | 'cool' | 'vivid' | 'bw';
+export type ColorFilterPresetId =
+  | 'original'
+  | 'cinema'
+  | 'warm'
+  | 'cool'
+  | 'vivid'
+  | 'bw'
+  | 'vintage'
+  | 'noir'
+  | 'sunset'
+  | 'matte';
 
 export interface ColorFilterPreset {
   id: ColorFilterPresetId;
@@ -46,13 +64,31 @@ export interface ColorFilterPreset {
 }
 
 export const COLOR_FILTER_PRESETS: ColorFilterPreset[] = [
-  { id: 'original', label: 'Original', adjustments: { brightness: 100, contrast: 100, saturation: 100 } },
-  { id: 'cinema', label: 'Cine', adjustments: { brightness: 96, contrast: 118, saturation: 86 } },
-  { id: 'warm', label: 'Cálido', adjustments: { brightness: 106, contrast: 108, saturation: 118 } },
-  { id: 'cool', label: 'Frío', adjustments: { brightness: 100, contrast: 110, saturation: 88 } },
-  { id: 'vivid', label: 'Vívido', adjustments: { brightness: 104, contrast: 116, saturation: 142 } },
-  { id: 'bw', label: 'B&N', adjustments: { brightness: 102, contrast: 124, saturation: 0 } },
+  { id: 'original', label: 'Original', adjustments: { brightness: 100, contrast: 100, saturation: 100, exposure: 0, warmth: 0, fade: 0, vignette: 0, grain: 0, blur: 0 } },
+  { id: 'cinema', label: 'Cine', adjustments: { brightness: 96, contrast: 118, saturation: 86, exposure: -4, warmth: 8, fade: 10, vignette: 35, grain: 14, blur: 0 } },
+  { id: 'warm', label: 'Cálido', adjustments: { brightness: 105, contrast: 108, saturation: 118, exposure: 6, warmth: 24, fade: 4, vignette: 14, grain: 0, blur: 0 } },
+  { id: 'cool', label: 'Frío', adjustments: { brightness: 100, contrast: 110, saturation: 88, exposure: 2, warmth: -22, fade: 6, vignette: 16, grain: 0, blur: 0 } },
+  { id: 'vivid', label: 'Vívido', adjustments: { brightness: 104, contrast: 116, saturation: 142, exposure: 4, warmth: 4, fade: 0, vignette: 10, grain: 0, blur: 0 } },
+  { id: 'sunset', label: 'Sunset', adjustments: { brightness: 102, contrast: 112, saturation: 128, exposure: 4, warmth: 36, fade: 12, vignette: 26, grain: 10, blur: 0 } },
+  { id: 'vintage', label: 'Vintage', adjustments: { brightness: 102, contrast: 96, saturation: 74, exposure: 2, warmth: 26, fade: 28, vignette: 42, grain: 24, blur: 0 } },
+  { id: 'matte', label: 'Matte', adjustments: { brightness: 104, contrast: 92, saturation: 88, exposure: 4, warmth: 4, fade: 34, vignette: 18, grain: 8, blur: 0 } },
+  { id: 'noir', label: 'Noir', adjustments: { brightness: 98, contrast: 142, saturation: 0, exposure: -4, warmth: 0, fade: 8, vignette: 52, grain: 22, blur: 0 } },
+  { id: 'bw', label: 'B&N', adjustments: { brightness: 102, contrast: 124, saturation: 0, exposure: 0, warmth: 0, fade: 0, vignette: 15, grain: 8, blur: 0 } },
 ];
+
+export interface FrameBorderConfig {
+  enabled: boolean;
+  width: number; // 0..48 (at 1080p ref)
+  color: string;
+  radius: number; // 0..96 (at 1080p ref)
+}
+
+export const INITIAL_FRAME_BORDER: FrameBorderConfig = {
+  enabled: false,
+  width: 14,
+  color: '#FFFFFF',
+  radius: 28,
+};
 
 export type AutoTrackSensitivity = 'smooth' | 'balanced' | 'fast';
 
@@ -91,6 +127,8 @@ export interface VideoTransform {
   filterPreset?: ColorFilterPresetId;
   playbackSpeed?: number; // 0.5..2
   autoTrack?: AutoTrackConfig;
+  frameBorder?: FrameBorderConfig;
+  showSafeZones?: boolean;
 }
 
 export interface LogoConfig {
@@ -405,6 +443,31 @@ export interface DefaultPreferences {
   logo: Omit<LogoConfig, 'startSec' | 'endSec' | 'fullDuration'>;
 }
 
+export interface ImageSource {
+  id: string;
+  name: string;
+  url: string;
+  width: number;
+  height: number;
+  sourceType: 'upload' | 'frame' | 'sample';
+  fileSizeBytes?: number;
+  blob?: Blob | null;
+}
+
+export type ImageExportFormat = 'png' | 'jpeg' | 'webp';
+
+export interface ImageExportOptions {
+  format: ImageExportFormat;
+  quality: number; // 0.6..1
+  scale: 1 | 2;
+}
+
+export const INITIAL_IMAGE_EXPORT_OPTIONS: ImageExportOptions = {
+  format: 'png',
+  quality: 0.92,
+  scale: 1,
+};
+
 export interface ExportOptions {
   resolution: '720p' | '1080p';
   fps: 30 | 60;
@@ -421,19 +484,24 @@ export interface ExportCompleteResult {
   savedToGallery: boolean;
   galleryMessage: string;
   previewUrl: string;
+  kind?: ProjectKind;
+  width?: number;
+  height?: number;
 }
 
 export interface SavedProjectSummary {
   id: string;
+  kind?: ProjectKind;
   title: string;
   updatedAt: number;
   aspectRatio: AspectRatioId;
   durationSec: number;
   thumbnailDataUrl: string | null;
   hasVideo: boolean;
+  hasImage?: boolean;
   textCount: number;
   audioCount: number;
-  sourceType?: 'upload' | 'social' | 'sample';
+  sourceType?: 'upload' | 'social' | 'sample' | 'frame';
 }
 
 export interface SocialExtractResponse {
@@ -466,10 +534,22 @@ export const INITIAL_VIDEO_TRANSFORM: VideoTransform = {
   flipV: false,
   rotation: 0,
   crop: { top: 0, bottom: 0, left: 0, right: 0 },
-  adjustments: { brightness: 100, contrast: 100, saturation: 100 },
+  adjustments: {
+    brightness: 100,
+    contrast: 100,
+    saturation: 100,
+    exposure: 0,
+    warmth: 0,
+    fade: 0,
+    vignette: 0,
+    grain: 0,
+    blur: 0,
+  },
   filterPreset: 'original',
   playbackSpeed: 1,
   autoTrack: INITIAL_AUTO_TRACK,
+  frameBorder: INITIAL_FRAME_BORDER,
+  showSafeZones: false,
 };
 
 export const INITIAL_ORIGINAL_AUDIO: OriginalAudioConfig = {
