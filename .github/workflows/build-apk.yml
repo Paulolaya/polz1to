@@ -31,19 +31,24 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Verificar Android SDK 34 y aceptar licencias
+      - name: Verificar Android SDK 34 y Build-Tools 34.0.0
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          SDKMANAGER="$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$SDKMANAGER" ]; then
-            echo "Usando sdkmanager: $SDKMANAGER"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          if [ -d "$SDK_DIR/platforms/android-34" ] && [ -d "$SDK_DIR/build-tools/34.0.0" ]; then
+            echo "Android SDK 34 y Build-Tools 34.0.0 ya están preinstalados en $SDK_DIR"
           else
-            echo "Aviso: no se encontró sdkmanager; se usarán los paquetes preinstalados en $SDK_DIR"
+            SDKMANAGER="$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$SDKMANAGER" ]; then
+              echo "Instalando Android SDK 34 con $SDKMANAGER"
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+            else
+              echo "::warning::No se encontró sdkmanager; continuando con paquetes preinstalados en $SDK_DIR"
+            fi
           fi
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Instalar dependencias y compilar app web
         env:
@@ -55,6 +60,7 @@ jobs:
             npm install --no-audit --no-fund --legacy-peer-deps
           fi
           npm run build
+          test -f dist/index.html
 
       - name: Instalar Capacitor Android y complementos nativos
         run: |
@@ -68,9 +74,15 @@ jobs:
           rm -rf android
           npx cap add android
           npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          echo "=== Complementos nativos detectados ==="
+          cat android/app/src/main/assets/capacitor.plugins.json
 
       - name: Aplicar configuración nativa de CorteRápido (iconos, tema oscuro, permisos y compartir)
-        run: node scripts/configure-android.mjs
+        run: |
+          node scripts/configure-android.mjs
+          echo "=== Contenido de mipmap-anydpi-v26 ==="
+          ls -la android/app/src/main/res/mipmap-anydpi-v26 || true
 
       - name: Compilar APK de Android (instalable)
         working-directory: android

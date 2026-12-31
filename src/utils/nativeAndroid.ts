@@ -105,11 +105,19 @@ export async function saveBlobOnNativeAndroid(blob: Blob, filename: string): Pro
       directory: 'CACHE',
       recursive: true,
     });
-    await share.share({
-      title: safeName,
-      url: written.uri,
-      dialogTitle: 'Guardar o compartir archivo',
-    });
+    try {
+      await share.share({
+        title: safeName,
+        files: [written.uri],
+        dialogTitle: 'Guardar o compartir archivo',
+      });
+    } catch {
+      await share.share({
+        title: safeName,
+        url: written.uri,
+        dialogTitle: 'Guardar o compartir archivo',
+      });
+    }
     return true;
   } catch {
     return false;

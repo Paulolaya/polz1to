@@ -68,10 +68,13 @@ export function SocialImportModal({
         setErrorResult(data);
       }
     } catch {
+      const missingBackendInApk = !API_BASE && typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
       setErrorResult({
         ok: false,
         platform: 'unknown',
-        message: 'No se pudo conectar con el servidor de extracción. Verifica tu conexión o sube el archivo directamente.',
+        message: missingBackendInApk
+          ? 'Este APK se compiló sin URL de servidor para importar enlaces externos. Sube el video directamente desde tu galería o vuelve a compilar el APK en GitHub Actions indicando api_base_url.'
+          : 'No se pudo conectar con el servidor de extracción. Verifica tu conexión o sube el archivo directamente.',
       });
     } finally {
       setLoading(false);

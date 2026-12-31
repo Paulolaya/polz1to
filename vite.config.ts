@@ -15,6 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
+          lang: 'es',
           name: 'CorteRápido — Editor de Video',
           short_name: 'CorteRápido',
           description: 'Editor de video rápido con autoencuadre, logo PNG, audio multipista, carátula e importación desde redes sociales.',

@@ -253,4 +253,26 @@ public class MainActivity extends BridgeActivity {
   );
 }
 
+// 6. Ensure generous Gradle JVM memory for smooth CI builds
+const gradlePropsPath = path.join(androidDir, 'gradle.properties');
+if (fs.existsSync(gradlePropsPath)) {
+  let props = fs.readFileSync(gradlePropsPath, 'utf8');
+  if (/org\.gradle\.jvmargs=/.test(props)) {
+    props = props.replace(/org\.gradle\.jvmargs=.*/, 'org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8');
+  } else {
+    props += '\norg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\n';
+  }
+  fs.writeFileSync(gradlePropsPath, props, 'utf8');
+}
+
+// 7. Defensive cleanup: ensure mipmap-anydpi-v26 contains no conflicting PNG launcher icons
+const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+if (fs.existsSync(anydpiDir) && fs.statSync(anydpiDir).isDirectory()) {
+  for (const file of fs.readdirSync(anydpiDir)) {
+    if (file.endsWith('.png') || file.endsWith('.webp')) {
+      fs.unlinkSync(path.join(anydpiDir, file));
+    }
+  }
+}
+
 console.log('Configuración nativa de Android (CorteRápido) aplicada correctamente.');
